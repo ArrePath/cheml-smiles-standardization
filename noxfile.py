@@ -29,7 +29,7 @@ def _get_candidate_rdkit_versions():
     from packaging.version import Version
 
     minimum = Version(RDKIT_CANDIDATE_MIN)
-    reference = Version(RDKIT_REFERENCE)
+    maximum = max(Version(RDKIT_REFERENCE), Version(RDKIT_SUPPORTED[-1]))
     with urllib.request.urlopen("https://pypi.org/pypi/rdkit/json") as response:
         releases = json.loads(response.read())["releases"]
     return [
@@ -37,7 +37,7 @@ def _get_candidate_rdkit_versions():
         for version in sorted(
             Version(value)
             for value, files in releases.items()
-            if files and not Version(value).is_prerelease and minimum <= Version(value) <= reference
+            if files and not Version(value).is_prerelease and minimum <= Version(value) <= maximum
         )
     ]
 
