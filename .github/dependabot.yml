@@ -1,0 +1,35 @@
+version: 2
+updates:
+  # Python dependencies
+  - package-ecosystem: "pip"
+    directory: "/"
+    # Library: keep dependency floors at the oldest supported release rather
+    # than raising them to each new upstream version, which would force every
+    # consumer to upgrade in lockstep.
+    versioning-strategy: increase-if-necessary
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "deps"
+    groups:
+      rdkit:
+        patterns:
+          - "rdkit"
+      testing:
+        patterns:
+          - "pytest*"
+
+  # GitHub Actions versions
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "ci"
+    commit-message:
+      prefix: "ci"

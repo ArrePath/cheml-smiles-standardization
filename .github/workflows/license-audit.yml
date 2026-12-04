@@ -1,0 +1,122 @@
+name: License audit
+
+on:
+  schedule:
+    - cron: "21 10 * * 1"
+  pull_request:
+    paths:
+      - pyproject.toml
+      - .github/workflows/license-audit.yml
+  push:
+    branches: [main]
+    paths:
+      - pyproject.toml
+      - .github/workflows/license-audit.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  license-audit:
+    name: License audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          python-version: "3.11"
+          enable-cache: false
+      - name: Install runtime dependencies
+        run: uv venv .venv && uv pip install --python .venv/bin/python -r pyproject.toml
+      - name: Report Python dependency licenses
+        run: >-
+          uvx --from pip-licenses==5.5.5
+          pip-licenses --python .venv/bin/python --format=json
+          > "$RUNNER_TEMP/python-licenses.json"
+      - name: Verify licenses against allowlist
+        env:
+          LICENSES_JSON: ${{ runner.temp }}/python-licenses.json
+        run: |
+          uv run --no-project --python 3.11 --with license-expression==30.4.4 python - <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+          from license_expression import AND, OR, ExpressionError, get_spdx_licensing
+
+          ALLOWED = {
+              "0BSD",
+              "Apache-2.0",
+              "BlueOak-1.0.0",
+              "BSD-2-Clause",
+              "BSD-3-Clause",
+              "CC0-1.0",
+              "CNRI-Python",
+              "ISC",
+              "LGPL-2.1-only",
+              "LGPL-2.1-or-later",
+              "LGPL-3.0-only",
+              "LGPL-3.0-or-later",
+              "MIT",
+              "MIT-0",
+              "MIT-CMU",
+              "MPL-2.0",
+              "PSF-2.0",
+              "Python-2.0",
+              "Unlicense",
+              "Zlib",
+              # Legacy non-SPDX classifier spellings reported by pip-licenses.
+              "Apache Software License",
+              "BSD License",
+              "ISC License (ISCL)",
+              "MIT License",
+              "Mozilla Public License 2.0 (MPL 2.0)",
+              "Python Software Foundation License",
+          }
+
+          licensing = get_spdx_licensing()
+
+          def is_allowed_node(node) -> bool:
+              if isinstance(node, AND):
+                  return all(is_allowed_node(arg) for arg in node.args)
+              if isinstance(node, OR):
+                  return any(is_allowed_node(arg) for arg in node.args)
+              # LicenseWithExceptionSymbol exposes .license_symbol; plain symbols use .key.
+              symbol = getattr(node, "license_symbol", node)
+              return symbol.key in ALLOWED
+
+          def is_allowed(raw: str) -> bool:
+              text = raw.strip()
+              if not text:
+                  return False
+              if text in ALLOWED:
+                  return True
+              try:
+                  parsed = licensing.parse(text, validate=False)
+              except ExpressionError:
+                  return False
+              return is_allowed_node(parsed)
+
+          entries = json.loads(Path(os.environ["LICENSES_JSON"]).read_text(encoding="utf-8"))
+          failures = []
+          lines = ["| Package | Version | License | Status |", "| --- | --- | --- | --- |"]
+          for entry in sorted(entries, key=lambda item: item["Name"].lower()):
+              ok = is_allowed(entry["License"])
+              if not ok:
+                  failures.append(entry)
+              lines.append(
+                  f"| `{entry['Name']}` | `{entry['Version']}` | `{entry['License']}` | {'pass' if ok else 'FAIL'} |"
+              )
+
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as handle:
+                  handle.write("\n".join(lines) + "\n")
+          print("\n".join(lines))
+
+          if failures:
+              names = ", ".join(f"{f['Name']}=={f['Version']} ({f['License']})" for f in failures)
+              sys.exit(f"Disallowed runtime dependency license(s): {names}")
+          PY

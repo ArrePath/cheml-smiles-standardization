@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=84.1.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cheml_smiles_standardization"
+dynamic = ["version"]
+description = "Standardize SMILES and InChI representations to canonical form using RDKit."
+readme = "README.md"
+requires-python = ">=3.11,<3.15"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+authors = [
+    {name = "ArrePath, Inc.", email = "infra@arrepath.com"},
+]
+maintainers = [
+    {name = "Kurt Thorn", email = "infra@arrepath.com"},
+]
+keywords = ["cheminformatics", "chemistry", "rdkit", "smiles", "standardization"]
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+    "Topic :: Scientific/Engineering :: Chemistry",
+]
+dependencies = [
+    "rdkit>=2026.3.1,<=2026.9.2",
+    "joblib>=1.2.0",
+    "pandas>=1.0.4",
+    # RDKit runtime dependency: Pillow 13 fixes advisories affecting 12.x.
+    "pillow>=13.0.0",
+]
+
+[project.optional-dependencies]
+tests = [
+    "pytest>=9.0.3",
+    "pytest-cov",
+]
+dev = [
+    "build",
+    "nox",
+    "twine",
+    "uv>=0.13.4",
+    "packaging",
+    "tomli; python_version < '3.11'",
+    "pytest>=9.0.3",
+    "pytest-cov",
+]
+docs = [
+    "sphinx>=7.1.0",
+    "sphinx-rtd-theme>=3.1.0",
+    "nbsphinx",
+    "nbsphinx_link",
+    "docutils>=0.6,<0.24",
+]
+
+[project.urls]
+Homepage = "https://github.com/ArrePath/cheml-smiles-standardization"
+Documentation = "https://cheml-smiles-standardization.readthedocs.io"
+Issues = "https://github.com/ArrePath/cheml-smiles-standardization/issues"
+Changelog = "https://github.com/ArrePath/cheml-smiles-standardization/blob/main/CHANGELOG.md"
+
+[tool.setuptools]
+packages = ["cheml_smiles_standardization"]
+
+[tool.setuptools.package-data]
+cheml_smiles_standardization = ["py.typed"]
+
+[tool.setuptools.dynamic]
+version = {attr = "cheml_smiles_standardization.__version__"}
+
+[tool.ruff]
+required-version = "0.17.4"
+line-length = 120
+
+[tool.ruff.format]
+# Format Python source and notebooks, not Markdown documentation snippets.
+exclude = ["*.md"]

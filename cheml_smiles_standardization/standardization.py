@@ -1,0 +1,754 @@
+"""
+Copyright 2022-2026 ArrePath, Inc. and contributors.
+Licensed under the Apache License, Version 2.0; see LICENSE for terms.
+
+SMILES Standardization Module.
+
+This module provides methods to standardize SMILES strings or rdkit molecules.
+Standardization is necessary because SMILES strings are not unique. Two SMILES
+strings can represent the same molecule. If two different SMILES strings that
+represent the same molecule are standardized, they become the same string. We
+use standardized SMILES strings to look for molecules across different
+databases that might denote the same molecule with different SMILES strings.
+"""
+
+from collections import Counter, defaultdict, deque
+from traceback import format_exc
+from typing import Collection, Dict, List, Optional, Union
+
+from joblib import Parallel, delayed
+import pandas as pd
+from rdkit import Chem, RDLogger, rdBase
+from rdkit.Chem import rdmolfiles
+from rdkit.Chem.EnumerateStereoisomers import (
+    EnumerateStereoisomers,
+    StereoEnumerationOptions,
+)
+from rdkit.Chem.MolStandardize import rdMolStandardize
+from rdkit.Chem.rdmolops import MurckoDecompose
+
+from .connectivity import SmilesStandardizationError, SmilesStandardizationInvalidInputError
+
+logger = RDLogger.logger()
+
+ST_PARAMS = rdMolStandardize.CleanupParameters()
+ST_PARAMS.maxTautomers = 10000
+ST_PARAMS.maxTransforms = 10000
+ST_PARAMS.tautomerRemoveBondStereo = False
+ST_PARAMS.tautomerRemoveSp3Stereo = False
+STEREO_PARAMS = StereoEnumerationOptions(tryEmbedding=False, maxIsomers=2)
+
+BAD_ATOMS = Chem.MolFromSmarts("[!$([#1,#3,#11,#19,#4,#12,#20,#5,#6,#14,#7,#15,#8,#16,#9,#17,#35,#53,#30])]")
+"""
+SMARTS pattern that matches atoms not commonly found in organic molecules.
+
+This is used to identify molecules with atypical elements where standardization may not be
+appropriate. The pattern matches any atom that is NOT one of the following common elements:
+
+- #1: Hydrogen (H)
+- #3: Lithium (Li)
+- #11: Sodium (Na)
+- #19: Potassium (K)
+- #4: Beryllium (Be)
+- #12: Magnesium (Mg)
+- #20: Calcium (Ca)
+- #5: Boron (B)
+- #6: Carbon (C)
+- #14: Silicon (Si)
+- #7: Nitrogen (N)
+- #15: Phosphorus (P)
+- #8: Oxygen (O)
+- #16: Sulfur (S)
+- #9: Fluorine (F)
+- #17: Chlorine (Cl)
+- #35: Bromine (Br)
+- #53: Iodine (I)
+- #30: Zinc (Zn)
+
+When `bad_atoms_check=True` is specified in standardization functions, molecules containing
+atoms not in this list will raise a `SmilesStandardizationBadAtomsError`.
+"""
+
+# supported key types are the types of strings or input you can query
+# smiles: a SMILES string
+# inchi: an InChi string
+# mol: an rdkit.Chem.Molecule type
+SUPPORTED_KEY_TYPES = ("smiles", "inchi", "mol")
+
+
+class SmilesStandardizationKeyTypeError(SmilesStandardizationError):
+    pass
+
+
+class SmilesStandardizationBadAtomsError(SmilesStandardizationError):
+    pass
+
+
+class SmilesStandardizationWildcardError(SmilesStandardizationError):
+    pass
+
+
+def _disable_rdkit_logging() -> None:
+    """Disable warnings from logger and rdkit as standardization can generate many."""
+    logger.setLevel(RDLogger.CRITICAL)
+    rdBase.DisableLog("rdApp.error")
+    RDLogger.DisableLog("rdApp")
+
+
+def _enable_rdkit_logging() -> None:
+    """Re-enable logger and rdkit warnings."""
+    logger.setLevel(RDLogger.WARNING)
+    rdBase.EnableLog("rdApp.error")
+    RDLogger.EnableLog("rdApp")
+
+
+def _dispatch_key(key: str, key_type: str, sanitize: bool = False) -> Chem.rdchem.Mol:
+    if key_type == "smiles":
+        return Chem.MolFromSmiles(key, sanitize=sanitize)
+    elif key_type == "inchi":
+        return Chem.MolFromInchi(key, sanitize=sanitize)
+    elif key_type == "mol":
+        return key
+    else:
+        raise SmilesStandardizationKeyTypeError(f"`key_type` must be one of {SUPPORTED_KEY_TYPES}, not {key_type}")
+
+
+def get_scaffold(key: Union[str, Chem.rdchem.Mol], key_type: str = "smiles") -> str:
+    """MurckoDecompose does not work if sanitize=False."""
+    mol = _dispatch_key(key, key_type, sanitize=True)
+    return Chem.MolToSmiles(MurckoDecompose(mol))
+
+
+def _standardize_once(
+    key: Union[str, Chem.Mol],
+    key_type: str = "smiles",
+    bad_atoms_check: bool = False,
+    wildcard_check: bool = False,
+    tautomerize: bool = False,
+    get_stereo_constrained: bool = False,
+    return_mol: bool = False,
+    return_cxsmiles: bool = True,
+) -> Dict:
+    """Apply the RDKit standardization pipeline once, raising on failure."""
+    try:
+        # dispatch key
+        mol = _dispatch_key(key, key_type)
+        if mol is None:
+            raise SmilesStandardizationInvalidInputError("Could not parse molecular input")
+        _disable_rdkit_logging()
+
+        # check for bad atoms
+        if bad_atoms_check:
+            if mol.HasSubstructMatch(BAD_ATOMS):
+                raise SmilesStandardizationBadAtomsError("Molecule contains atypical elements. Cannot standardize.")
+        # check for wildcards
+        if wildcard_check:
+            for atom in mol.GetAtoms():
+                if atom.GetAtomicNum() == 0:
+                    raise SmilesStandardizationWildcardError("Molecule contains wildcard character. Cannot standardize")
+        # remove Hs, disconnect metals, normalize and reionize the molecule
+        clean_mol = rdMolStandardize.Cleanup(mol)
+
+        # if many fragments, get the "parent"
+        parent_clean_mol = rdMolStandardize.FragmentParent(clean_mol)
+
+        # try to neutralize molecule
+        uncharger = rdMolStandardize.Uncharger()
+        uncharged_parent_clean_mol = uncharger.uncharge(parent_clean_mol)
+
+        # note that no attempt is made at reionization at this step
+        # nor at ionization at some pH (rdkit has no pKa calculator)
+        # the main aim to to represent all molecules from different sources
+        # in a (single) standard way, for use in ML, catalogue, etc.
+        if tautomerize:
+            te = rdMolStandardize.TautomerEnumerator(ST_PARAMS)
+            parent_taut = te.Canonicalize(uncharged_parent_clean_mol)
+            parent_taut = rdMolStandardize.Cleanup(parent_taut)
+        else:
+            parent_taut = uncharged_parent_clean_mol
+
+        # Re-perceive stereochemistry after uncharging/tautomerization so
+        # deprotonated nitrogens ([N@H+] -> N) and newly symmetric centers do
+        # not retain stale tetrahedral tags on the first pass.
+        Chem.AssignStereochemistry(parent_taut, cleanIt=True, force=True)
+
+        # check if we are missing any stereo information
+        if return_cxsmiles:
+            # CX-SMILES with stereo (enhanced stereo, wedge bonds) but
+            # WITHOUT the atom-coordinate block — a standardized SMILES is
+            # a canonical/lookup string; embedded coordinates are noise.
+            smiles = Chem.MolToCXSmiles(
+                parent_taut,
+                Chem.SmilesWriteParams(),
+                rdmolfiles.CXSmilesFields.CX_ALL_BUT_COORDS,
+            )
+        else:
+            smiles = Chem.MolToSmiles(parent_taut)
+
+        if get_stereo_constrained:
+            stereo_constrained = len(tuple(EnumerateStereoisomers(parent_taut, options=STEREO_PARAMS))) == 1
+        else:
+            stereo_constrained = None
+
+        smiles_nostereo = Chem.MolToSmiles(parent_taut, isomericSmiles=False)
+        inchi_mol = parent_taut
+        if parent_taut.GetNumConformers() and not parent_taut.GetConformer().Is3D():
+            # InChI can infer E/Z from a 2D layout even when the bond stereo is
+            # unspecified. Use the explicit chemistry while retaining the drawing.
+            inchi_mol = Chem.Mol(parent_taut)
+            inchi_mol.RemoveAllConformers()
+        inchi = Chem.MolToInchi(inchi_mol)
+        inchikey = Chem.MolToInchiKey(inchi_mol)
+
+        result_ = {
+            "query": key,
+            "key_type": key_type,
+            "smiles": smiles,
+            "inchi": inchi,
+            "inchikey": inchikey,
+            "smiles_nostereo": smiles_nostereo,
+            "stereo_constrained": stereo_constrained,
+        }
+
+        if return_mol:
+            result_.update({"smiles_mol": parent_taut})
+
+        return {
+            "result": result_,
+            "status": "ok",
+        }
+    except Chem.rdchem.MolSanitizeException as exc:
+        raise SmilesStandardizationInvalidInputError(str(exc)) from exc
+    finally:
+        _enable_rdkit_logging()
+
+
+DEFAULT_MAX_ORBIT_STEPS = 8
+
+
+def _walk_orbit(key: Union[str, Chem.Mol], key_type: str, max_steps: int, **options: bool) -> tuple[list[dict], int]:
+    """Return distinct single-pass outcomes and the index where the cycle begins."""
+    orbit = []
+    seen = {}
+    current_key, current_type = key, key_type
+    while True:
+        outcome = _standardize_once(current_key, key_type=current_type, **options)
+        result = outcome["result"]
+        pair = (result["smiles"], result["smiles_nostereo"])
+        if pair in seen:
+            return orbit, seen[pair]
+        if len(orbit) == max_steps:
+            raise SmilesStandardizationError(
+                f"Standardization orbit did not close within {max_steps} steps for {key!r}"
+            )
+        seen[pair] = len(orbit)
+        orbit.append(outcome)
+        # A deterministic pass on this identical input would return the same pair.
+        if current_type == "smiles" and current_key == pair[0]:
+            return orbit, seen[pair]
+        current_key, current_type = pair[0], "smiles"
+
+
+def _stereo_active_atoms(mol: Chem.Mol, use_enhanced_stereo: bool) -> set[int]:
+    """Return atom indices that participate in assigned atom, bond or enhanced stereo."""
+    active: set[int] = set()
+    for atom in mol.GetAtoms():
+        if atom.GetChiralTag() != Chem.ChiralType.CHI_UNSPECIFIED:
+            active.add(atom.GetIdx())
+    for bond in mol.GetBonds():
+        if bond.GetStereo() not in (Chem.BondStereo.STEREONONE, Chem.BondStereo.STEREOANY):
+            active.add(bond.GetBeginAtomIdx())
+            active.add(bond.GetEndAtomIdx())
+            active.update(bond.GetStereoAtoms())
+    if use_enhanced_stereo:
+        for group in mol.GetStereoGroups():
+            for atom in group.GetAtoms():
+                active.add(atom.GetIdx())
+            for bond in group.GetBonds():
+                active.add(bond.GetBeginAtomIdx())
+                active.add(bond.GetEndAtomIdx())
+    return active
+
+
+def _hybrid_stereo_ranks(mol: Chem.Mol, base: list[int], active_ranks: set[int]) -> list[int]:
+    """Break constitutional ties only on blocks decoupled from all assigned stereo.
+
+    Each rank-closed union of tied components whose atoms and boundary neighbors
+    are outside ``active_ranks`` admits independent constitutional automorphisms
+    (such as phenyl rings or gem-dimethyls in ``CHEMBL3085476``), so fixing one
+    canonical labeling on those blocks prevents combinatorial backtracking while
+    leaving stereogenically coupled symmetries (spiro rings, meso chains, etc.)
+    unconstrained for the chirality-aware matcher.
+    """
+    by_rank: dict[int, list[int]] = defaultdict(list)
+    for idx, rank in enumerate(base):
+        by_rank[rank].append(idx)
+    tied = {idx for atoms in by_rank.values() if len(atoms) > 1 for idx in atoms}
+    if not tied:
+        return base
+
+    visited: set[int] = set()
+    broken: list[int] | None = None
+    ranks = list(base)
+    for start in tied:
+        if start in visited:
+            continue
+        block: set[int] = set()
+        queue = deque([start])
+        visited.add(start)
+        while queue:
+            u = queue.popleft()
+            block.add(u)
+            for nb in mol.GetAtomWithIdx(u).GetNeighbors():
+                v = nb.GetIdx()
+                if v in tied and v not in visited:
+                    visited.add(v)
+                    queue.append(v)
+            for v in by_rank.pop(base[u], ()):
+                if v not in visited:
+                    visited.add(v)
+                    queue.append(v)
+
+        if any(base[u] in active_ranks for u in block):
+            continue
+        if any(
+            base[nb.GetIdx()] in active_ranks
+            for u in block
+            for nb in mol.GetAtomWithIdx(u).GetNeighbors()
+            if nb.GetIdx() not in block
+        ):
+            continue
+        if broken is None:
+            broken = list(Chem.CanonicalRankAtoms(mol, breakTies=True, includeChirality=False))
+        for u in block:
+            ranks[u] = broken[u]
+    return ranks
+
+
+def _set_rank_prop(mol: Chem.Mol, ranks: Collection[int]) -> None:
+    for atom, rank in zip(mol.GetAtoms(), ranks):
+        atom.SetIntProp("_standardizationRank", rank)
+
+
+_MAX_STEREO_MATCH_CHECKS = 10_000
+
+
+class _StereoMatchBudgetExceeded(SmilesStandardizationError):
+    """Raised when fallback stereo-graph search exceeds its mapping budget."""
+
+
+def _same_stereo_graph(target: Chem.Mol, candidate: Chem.Mol, params: Chem.SubstructMatchParameters) -> bool:
+    """Check both directions to distinguish specified, unspecified and enhanced stereo."""
+    left, right = Chem.Mol(target), Chem.Mol(candidate)
+    for mol in (left, right):
+        # A molfile's "either" double bond and an unspecified SMILES double
+        # bond both lack an assigned E/Z configuration.
+        for bond in mol.GetBonds():
+            if bond.GetStereo() == Chem.BondStereo.STEREOANY:
+                bond.SetStereo(Chem.BondStereo.STEREONONE)
+        _set_rank_prop(mol, Chem.CanonicalRankAtoms(mol))
+
+    match_params = Chem.SubstructMatchParameters()
+    match_params.useChirality = params.useChirality
+    match_params.useEnhancedStereo = params.useEnhancedStereo
+    match_params.atomProperties = ["_standardizationRank"]
+    # A full-graph match has only one atom set; stop at the first valid bijection.
+    match_params.uniquify = False
+    match_params.maxMatches = 1
+    if left.HasSubstructMatch(right, match_params) and right.HasSubstructMatch(left, match_params):
+        return True
+
+    if match_params.useEnhancedStereo and Counter(g.GetGroupType() for g in left.GetStereoGroups()) != Counter(
+        g.GetGroupType() for g in right.GetStereoGroups()
+    ):
+        return False
+
+    # RDKit's chirality-aware CanonicalRankAtoms can break ties in an atom-order-
+    # dependent way on dependent ring stereocenters (e.g. spiro-dioxanes). Fall back
+    # to constitutional symmetry classes with tie-breaking only on non-stereogenic blocks.
+    left_base = list(Chem.CanonicalRankAtoms(left, breakTies=False, includeChirality=False))
+    right_base = list(Chem.CanonicalRankAtoms(right, breakTies=False, includeChirality=False))
+    if sorted(left_base) != sorted(right_base):
+        return False
+    active_ranks = {left_base[idx] for idx in _stereo_active_atoms(left, match_params.useEnhancedStereo)} | {
+        right_base[idx] for idx in _stereo_active_atoms(right, match_params.useEnhancedStereo)
+    }
+    _set_rank_prop(left, _hybrid_stereo_ranks(left, left_base, active_ranks))
+    _set_rank_prop(right, _hybrid_stereo_ranks(right, right_base, active_ranks))
+
+    checks = 0
+
+    def check_budget(_mol: Chem.Mol, _match: Collection[int]) -> bool:
+        nonlocal checks
+        checks += 1
+        if checks > _MAX_STEREO_MATCH_CHECKS:
+            raise _StereoMatchBudgetExceeded("Stereochemical equivalence check exceeded match budget")
+        return True
+
+    match_params.setExtraFinalCheck(check_budget)
+    return left.HasSubstructMatch(right, match_params) and right.HasSubstructMatch(left, match_params)
+
+
+def _faithful_smiles(original: dict, cycle: list[dict], return_cxsmiles: bool) -> tuple[str, str]:
+    """Select a periodic representation of the initially standardized structure."""
+    target = original["smiles_mol"]
+    params = Chem.SubstructMatchParameters()
+    params.useChirality = True
+    params.useEnhancedStereo = return_cxsmiles
+    # InChI can collapse distinct stereo states. Require a whole-graph match too.
+    pairs = sorted((entry["result"]["smiles"], entry["result"]["smiles_nostereo"]) for entry in cycle)
+    for smiles, nostereo in pairs:
+        candidate = Chem.MolFromSmiles(smiles)
+        if candidate is None or (candidate.GetNumAtoms(), candidate.GetNumBonds()) != (
+            target.GetNumAtoms(),
+            target.GetNumBonds(),
+        ):
+            continue
+        if original["inchi"] and Chem.MolToInchi(candidate) != original["inchi"]:
+            continue
+        try:
+            if _same_stereo_graph(target, candidate, params):
+                return smiles, nostereo
+            # RDKit #9908 can assign aromatic flags differently to identical furan
+            # bonds. Verify the explicit bond orders while retaining all stereo.
+            kekule_target = Chem.Mol(target)
+            Chem.KekulizeIfPossible(kekule_target, clearAromaticFlags=True)
+            Chem.KekulizeIfPossible(candidate, clearAromaticFlags=True)
+            if _same_stereo_graph(kekule_target, candidate, params):
+                return smiles, nostereo
+        except _StereoMatchBudgetExceeded:
+            continue
+    raise SmilesStandardizationError("No periodic SMILES preserves the standardized molecular identity")
+
+
+def standardize_one(
+    key: Union[str, Chem.Mol],
+    key_type: str = "smiles",
+    forgiving: bool = False,
+    bad_atoms_check: bool = False,
+    wildcard_check: bool = False,
+    tautomerize: bool = False,
+    get_stereo_constrained: bool = False,
+    return_mol: bool = False,
+    return_cxsmiles: bool = True,
+) -> Dict:
+    """Standardize a single molecule to a repeatable, identity-preserving key.
+
+    Args:
+        key (str or rdkit Mol): Identifier for molecule of type key_type.
+        key_type (str): One of 'smiles', 'inchi', 'mol'.
+        forgiving (bool): If True, this method will not raise explicit errors.
+            Defaults to False.
+        bad_atoms_check (bool): If True, the method will raise an exception
+            when encountering atoms from `BAD_ATOMS` are found in the key.
+        wildcard_check (bool): If True, the method will raise an an exception when
+            encountering SMILES that contain a wildcard string, '*'.
+        tautomerize (bool): If True, determine canonical tautomer for molecule.
+        get_stereo_constrained (bool): If True, determine if only one stereo isomer.
+        return_mol (bool): If True, the returned dictionary will contain
+            the key 'return_mol', the value of which is the rdkit Mol object of
+            the standardized molecule. Only use this if specifically needed,
+            otherwise it will make the returned dict un-serializable.
+        return_cxsmiles (bool): If True, CXSMILES will be returned instead of SMILES.
+            CXSMILES are an extension of SMILES that include additional stereochemical
+            information. RDKit can read them as standard SMILES. Defaults to True.
+
+
+    Returns:
+        dict: A dictionary that contains the standardized strings and a status
+        message. Structure::
+
+            {
+                "result": {
+                    "query": <the queried key argument>,
+                    "key_type": <the queried key_type>,
+                    "smiles": <the standard SMILES>,
+                    "inchi": <the standard InChI>,
+                    "inchikey": <the standard InChI key>,
+                    "smiles_nostereo": <the standard SMILES without stereo>,
+                    "stereo_constrained": <True if only one stereo isomer>
+                },
+                "status": <'ok' if successful, error message otherwise>,
+            }
+
+        Cycles are resolved among representations matching the original standardized
+        structure. An unclosed or unrepresentable cycle raises SmilesStandardizationError
+        in strict mode or yields empty canonical fields in forgiving mode.
+    """
+
+    try:
+        orbit, cycle_start = _walk_orbit(
+            key,
+            key_type,
+            DEFAULT_MAX_ORBIT_STEPS,
+            bad_atoms_check=bad_atoms_check,
+            wildcard_check=wildcard_check,
+            tautomerize=tautomerize,
+            get_stereo_constrained=get_stereo_constrained,
+            return_mol=True,
+            return_cxsmiles=return_cxsmiles,
+        )
+        first = orbit[0]
+        result = first["result"]
+        if len(orbit) > 1 or key_type != "smiles" or key != result["smiles"]:
+            with rdBase.BlockLogs():
+                result["smiles"], result["smiles_nostereo"] = _faithful_smiles(
+                    result, orbit[cycle_start:], return_cxsmiles
+                )
+        if not return_mol:
+            del result["smiles_mol"]
+        return first
+    except Exception as e:
+        if not forgiving:
+            raise
+        return _rejected_result(key, key_type, return_mol, f"error, exception: {e}; traceback: {format_exc()}")
+
+
+def _rejected_result(key: str | Chem.Mol | None, key_type: str, return_mol: bool, status: str) -> dict:
+    result = {
+        "query": key,
+        "key_type": key_type,
+        "smiles": None,
+        "inchi": None,
+        "inchikey": None,
+        "smiles_nostereo": None,
+        "smiles_constrained": None,
+    }
+    if return_mol:
+        result["result_mol"] = None
+    return {"result": result, "status": status}
+
+
+def standardize_orbit(
+    key: Union[str, Chem.Mol],
+    key_type: str = "smiles",
+    bad_atoms_check: bool = False,
+    wildcard_check: bool = False,
+    tautomerize: bool = False,
+    get_stereo_constrained: bool = False,
+    return_mol: bool = False,
+    return_cxsmiles: bool = True,
+    max_steps: int = DEFAULT_MAX_ORBIT_STEPS,
+) -> List[Dict]:
+    """Standardize a molecule and follow repeated standardization until the orbit closes.
+
+    Most molecules reach a fixed point in one standardization pass and return a
+    single-element list. Molecules that enter a finite canonicalization cycle
+    (for example certain cage-stereo cubanes, axially chiral spiranes, or
+    aromatic/Kekulé oscillations in RDKit) return every distinct standardized
+    outcome reached before the cycle repeats, in traversal order.
+
+    Args:
+        key: Molecule identifier of type ``key_type``.
+        key_type: One of ``'smiles'``, ``'inchi'``, or ``'mol'``.
+        bad_atoms_check: Reject molecules containing atoms matching ``BAD_ATOMS``.
+        wildcard_check: Reject molecules containing wildcard atoms (``*``).
+        tautomerize: Canonicalize tautomers.
+        get_stereo_constrained: Include ``stereo_constrained`` in each result.
+        return_mol: Include the standardized RDKit ``Mol`` in each result.
+        return_cxsmiles: Emit coordinate-free CXSMILES instead of plain SMILES.
+        max_steps: Maximum number of distinct standardized states allowed before
+            raising :class:`SmilesStandardizationError`. Must be at least 1.
+
+    Returns:
+        List of underlying single-pass response dicts (each with ``"status": "ok"``
+        and ``"result"``), ordered from the first standardization pass through the
+        closed orbit. The raw unstandardized input is never included.
+
+    Raises:
+        ValueError: If ``max_steps`` is not a positive integer.
+        SmilesStandardizationError: If standardization rejects the input or the
+            orbit does not close within ``max_steps`` distinct states.
+    """
+    if isinstance(max_steps, bool) or not isinstance(max_steps, int) or max_steps < 1:
+        raise ValueError("max_steps must be a positive integer")
+    orbit, _ = _walk_orbit(
+        key,
+        key_type,
+        max_steps,
+        bad_atoms_check=bad_atoms_check,
+        wildcard_check=wildcard_check,
+        tautomerize=tautomerize,
+        get_stereo_constrained=get_stereo_constrained,
+        return_mol=return_mol,
+        return_cxsmiles=return_cxsmiles,
+    )
+    return orbit
+
+
+def standardize_many(
+    keys: Collection[Union[str, Chem.Mol]],
+    key_type: str = "smiles",
+    bad_atoms_check: bool = False,
+    wildcard_check: bool = False,
+    tautomerize: bool = False,
+    get_stereo_constrained: bool = False,
+    return_mol: bool = False,
+    return_cxsmiles: bool = True,
+    backend: str = "multiprocessing",
+    n_jobs: int = -1,
+) -> List[Dict]:
+    """Standardize many molecules.
+
+    Will run in parallel by default. As a rule of thumb, use n_jobs != -1 when
+    querying more than a thousand keys.
+
+    Args:
+        keys (Collection[Union[str, Chem.Mol]]): Iterable of identifiers for
+            molecules of type key_type.
+        key_type (str): One of 'smiles', 'inchi', 'mol'.
+        bad_atoms_check (bool): If True, the method will raise an exception
+            when encountering atoms from `BAD_ATOMS` are found in the key.
+        wildcard_check (bool): If True, the method will raise an an exception when
+            encountering SMILES that contain a wildcard string, '*'.
+        tautomerize (bool): If True, determine canonical tautomer for molecule.
+        get_stereo_constrained (bool): If True, determine if only one stereo isomer.
+        return_mol (bool): If True, the returned dictionary will contain
+            the key 'return_mol', the value of which is the rdkit Mol object of
+            the standardized molecule. Only use this if specifically needed,
+            otherwise it will make the returned dict un-serializable.
+        return_cxsmiles (bool): If True, CXSMILES will be returned instead of SMILES.
+            CXSMILES are an extension of SMILES that include additional stereochemical
+            information. RDKit can read them as standard SMILES. Defaults to True.
+        backend (str): The name of the parallel backend to use when `n_jobs` is
+            not 1. Available backends: 'multiprocessing', 'loky', 'threading'.
+            The default is 'multiprocessing'. See
+            https://joblib.readthedocs.io/en/latest/generated/joblib.Parallel.html.
+        n_jobs (int): Number of cores to use for parallelization, -1 means all
+            available.
+
+    Returns:
+        List[Dict]: A list of standardization results for all queried
+        molecules. See standardize_one for the format.
+    """
+
+    if n_jobs == 1:
+        return [
+            standardize_one(
+                k,
+                key_type=key_type,
+                forgiving=True,
+                bad_atoms_check=bad_atoms_check,
+                wildcard_check=wildcard_check,
+                tautomerize=tautomerize,
+                get_stereo_constrained=get_stereo_constrained,
+                return_mol=return_mol,
+                return_cxsmiles=return_cxsmiles,
+            )
+            for k in keys
+        ]
+    else:
+        # the multiprocessing backend works on M1 too
+        # standardize_one will be run in forgiving mode
+        return Parallel(n_jobs=n_jobs, backend=backend)(
+            delayed(standardize_one)(
+                k,
+                key_type=key_type,
+                forgiving=True,
+                bad_atoms_check=bad_atoms_check,
+                wildcard_check=wildcard_check,
+                tautomerize=tautomerize,
+                get_stereo_constrained=get_stereo_constrained,
+                return_mol=return_mol,
+                return_cxsmiles=return_cxsmiles,
+            )
+            for k in keys
+        )
+
+
+def standardize_molfile_frame(df: pd.DataFrame, *, molfile_col: str = "molfile") -> pd.DataFrame:
+    """Standardize a DataFrame of V2000 molfiles into clean SMILES columns.
+
+    For each row, parse ``df[molfile_col]`` with RDKit, derive a clean
+    CX-SMILES, and run :func:`standardize_one`. Three columns are added (or
+    overwritten) on a *copy* of the input frame:
+
+    - ``smiles`` — RDKit-roundtripped CX-SMILES (``CX_ALL_BUT_COORDS``).
+    - ``standard_smiles`` — :func:`standardize_one`'s coordinate-free
+      CX-SMILES (enhanced stereo retained, no coordinate block).
+    - ``standard_smiles_nostereo`` — the stereo-stripped variant.
+
+    This provides a deterministic molfile-to-SMILES standardization helper
+    for a given RDKit and ``standardize_one`` version.
+
+    Per-stage failure handling — no exception escapes:
+
+    - If ``Chem.MolFromMolBlock`` or ``Chem.MolToCXSmiles`` fails, there is
+      no clean SMILES, so all three columns are ``None`` for that row.
+    - If those succeed but ``standardize_one`` fails, the clean ``smiles``
+      is kept and ``standard_smiles`` / ``standard_smiles_nostereo`` are
+      ``None``.
+
+    ``standard_smiles IS NULL`` is therefore the single uniform marker of a
+    standardization failure.
+
+    Parameters
+    ----------
+    df : pandas.DataFrame
+        Input frame; must contain ``molfile_col``. All other columns are
+        carried through unchanged.
+    molfile_col : str, keyword-only, default "molfile"
+        Name of the column holding V2000 molfile strings.
+
+    Returns
+    -------
+    pandas.DataFrame
+        A copy of ``df`` with ``smiles``, ``standard_smiles`` and
+        ``standard_smiles_nostereo`` columns added/overwritten. No RDKit
+        ``Mol`` objects are retained.
+
+    Raises
+    ------
+    KeyError
+        If ``molfile_col`` is not a column of ``df``.
+    """
+    if molfile_col not in df.columns:
+        raise KeyError(
+            f"standardize_molfile_frame: column {molfile_col!r} not found; frame has columns {list(df.columns)}"
+        )
+
+    result = df.copy()
+    params = Chem.SmilesWriteParams()
+
+    smiles_col: List[Optional[str]] = []
+    standard_col: List[Optional[str]] = []
+    standard_nostereo_col: List[Optional[str]] = []
+
+    for molblock in result[molfile_col]:
+        smiles: Optional[str] = None
+        standard_smiles: Optional[str] = None
+        standard_smiles_nostereo: Optional[str] = None
+
+        mol = None
+        try:
+            mol = Chem.MolFromMolBlock(molblock)
+        except Exception:
+            mol = None
+
+        if mol is not None:
+            try:
+                smiles = Chem.MolToCXSmiles(mol, params, rdmolfiles.CXSmilesFields.CX_ALL_BUT_COORDS)
+            except Exception:
+                smiles = None
+            if not smiles:
+                smiles = None
+
+        # standardize_one runs only when a clean SMILES was produced. If
+        # smiles is None (MolFromMolBlock or MolToCXSmiles failed) all three
+        # columns stay None — there is no clean structure to standardize.
+        # standardize_one returns coordinate-free CX-SMILES, so
+        # standard_smiles carries stereo without the coordinate block.
+        if smiles is not None:
+            outcome = standardize_one(mol, key_type="mol", forgiving=True, return_cxsmiles=True)
+            if outcome.get("status") == "ok":
+                standard_smiles = outcome["result"]["smiles"]
+                standard_smiles_nostereo = outcome["result"]["smiles_nostereo"]
+
+        smiles_col.append(smiles)
+        standard_col.append(standard_smiles)
+        standard_nostereo_col.append(standard_smiles_nostereo)
+
+    result["smiles"] = pd.Series(smiles_col, index=result.index, dtype="object")
+    result["standard_smiles"] = pd.Series(standard_col, index=result.index, dtype="object")
+    result["standard_smiles_nostereo"] = pd.Series(standard_nostereo_col, index=result.index, dtype="object")
+    return result
