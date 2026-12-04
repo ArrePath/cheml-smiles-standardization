@@ -16,7 +16,7 @@ pip install cheml-smiles-standardization
 ```
 
 Canonicalization v3 uses RDKit 2026.9.2 as its reference. The supported builds
-are 2026.3.1–2026.3.6 and 2026.9.1–2026.9.2.
+are 2026.3.1–2026.3.6 and 2026.9.1–2026.9.3.
 [Release guide and RDKit support by version](https://github.com/ArrePath/cheml-smiles-standardization/blob/main/docs/releases.md)
 
 The package supports Python 3.11–3.14. CI validates Linux x86-64/AArch64,

@@ -19,7 +19,7 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 
-def validate_rdkit_policy(pyproject_path, matrix_path, *, reference):
+def validate_rdkit_policy(pyproject_path: Path, matrix_path: Path, *, reference: str) -> tuple[str, ...]:
     """Return admitted versions or raise when metadata and evidence disagree."""
     with open(pyproject_path, "rb") as f:
         project = tomllib.load(f)["project"]
@@ -31,8 +31,20 @@ def validate_rdkit_policy(pyproject_path, matrix_path, *, reference):
     admitted = tuple(row["version"] for row in rows if Version(row["version"]) in rdkit.specifier)
     if admitted != passed:
         raise ValueError(f"metadata admits {admitted}, evidence passes {passed}")
-    if not passed or passed[-1] != reference:
-        raise ValueError(f"reference {reference} is not the newest passing release")
+    if not passed or reference not in passed:
+        raise ValueError(f"reference {reference} is not in passing releases {passed}")
+
+    newest = max(Version(v) for v in passed)
+    if not any(spec.operator in ("<=", "<", "==", "===") for spec in rdkit.specifier):
+        raise ValueError(f"metadata requirement {rdkit} lacks a finite upper bound")
+    untested_probes = (
+        Version(f"{newest.major}.{newest.minor}.{newest.micro + 1}"),
+        Version(f"{newest.major}.{newest.minor + 1}.1"),
+        Version(f"{newest.major + 1}.1.1"),
+    )
+    for probe in untested_probes:
+        if probe in rdkit.specifier:
+            raise ValueError(f"metadata requirement {rdkit} admits untested release {probe} beyond {newest}")
     return passed
 
 

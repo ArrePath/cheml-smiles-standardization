@@ -29,7 +29,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Chemistry",
 ]
 dependencies = [
-    "rdkit>=2026.3.1,<=2026.9.2",
+    "rdkit>=2026.3.1,<=2026.9.3",
     "joblib>=1.2.0",
     "pandas>=1.0.4",
     # RDKit runtime dependency: Pillow 13 fixes advisories affecting 12.x.
