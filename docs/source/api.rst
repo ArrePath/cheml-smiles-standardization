@@ -37,6 +37,9 @@ double-bond configurations, and enhanced stereo groups. It accepts ordinary
 explicit hydrogens and writes a coordinate-free canonical isomeric CXSMILES.
 Atom maps, nonchemical atom properties and data substance groups are omitted.
 The key must reproduce itself and preserve the stereo graph when read back.
+Explicit enhanced stereo groups are part of the key, including an absolute
+group such as ``|a:1|``. A wedge annotation requires coordinates so RDKit can
+resolve its direction before writing the key.
 
 Three families of functional groups have equivalent resonance drawings.
 

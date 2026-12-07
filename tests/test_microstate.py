@@ -105,13 +105,16 @@ def test_microstate_policy_digest_depends_on_each_runtime_version(monkeypatch: p
     assert get_microstate_policy()["canonicalization_id"] != default
 
 
-@pytest.mark.parametrize("smiles", ["C/C=C", "CC(F)Br |wU:1.1|", "F[C@H](Cl)Br |&1:1,19|", "CC |wU:0.8|"])
+@pytest.mark.parametrize(
+    "smiles", ["C/C=C", "CC(F)Br |wU:1.1|", "F[C@H](Cl)Br |&1:1,19|", "CC |wU:0.8|", "C[C@H](F)Br |wD:1.1|"]
+)
 def test_unresolved_stereo_specification_is_rejected(smiles: str) -> None:
     with pytest.raises(SmilesStandardizationInvalidInputError, match="input_stereo_ignored"):
         standardize_microstate(smiles)
 
 
 def test_cx_bond_and_wedge_stereo() -> None:
+    assert standardize_microstate("CC(F)Br |(0,0,;1,0,;1,1,;2,0,),wU:1.1|") == ("C[C@H](F)Br", 0)
     assert standardize_microstate("FC=CF |c:1|") == ("F/C=C\\F", 0)
     assert standardize_microstate("FC=CF |t:1|") == ("F/C=C/F", 0)
     with pytest.raises(SmilesStandardizationInvalidInputError, match="input_stereo_ignored"):

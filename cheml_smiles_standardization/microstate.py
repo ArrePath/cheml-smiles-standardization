@@ -164,6 +164,9 @@ def _input_stereo(mol: Chem.Mol, smiles: str, params: Chem.SmilesParserParams) -
             raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
 
     for pairs in re.findall(r"(?:\||,)w[UD]:(\d+\.\d+(?:,\d+\.\d+)*)", cx):
+        # RDKit interprets CX wedging only in the presence of coordinates.
+        if not mol.GetNumConformers():
+            raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
         for pair in pairs.split(","):
             atom, bond_index = map(int, pair.split("."))
             if atom >= mol.GetNumAtoms() or bond_index >= mol.GetNumBonds():
