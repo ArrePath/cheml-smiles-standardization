@@ -35,8 +35,8 @@ gives the same key as writing the bracket H count.
 The operation preserves isotopes, attached hydrogen counts, tetrahedral and
 double-bond configurations, and enhanced stereo groups. It accepts ordinary
 explicit hydrogens and writes a coordinate-free canonical isomeric CXSMILES.
-Atom maps and nonchemical atom properties are omitted. The key must reproduce
-itself and preserve the stereo graph when read back.
+Atom maps, nonchemical atom properties and data substance groups are omitted.
+The key must reproduce itself and preserve the stereo graph when read back.
 
 Three families of functional groups have equivalent resonance drawings.
 
@@ -48,9 +48,13 @@ Three families of functional groups have equivalent resonance drawings.
 * Carbon-bound organic azides ``C[N-][N+]#N`` and ``CN=N#N`` both give
   ``CN=[N+]=[N-]``.
 
-Salts, mixtures, discarded stereo specifications and unsupported stereo types
-raise ``SmilesStandardizationInvalidInputError``. The optional element and
-wildcard checks default to enabled and use the package's usual exceptions.
+Other functional groups, including amidinium and guanidinium, retain their
+supplied resonance drawings. Those drawings can produce distinct keys.
+
+Salts, mixtures, structural substance groups, global racemic flags, wavy
+bonds and stereo specifications that cannot be preserved raise
+``SmilesStandardizationInvalidInputError``. The optional element and wildcard
+checks default to enabled and use the package's usual exceptions.
 Use ``get_microstate_policy()`` with the same options to obtain the policy
 identity. Its digest covers the policy version, both checks and the installed
 RDKit and package versions.

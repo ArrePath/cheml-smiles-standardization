@@ -122,6 +122,9 @@ def _stereo(mol: Chem.Mol) -> _Stereo:
             raise SmilesStandardizationInvalidInputError("Unsupported bond stereochemistry")
 
     groups = {(g.GetGroupType(), frozenset(_source(a) for a in g.GetAtoms())) for g in mol.GetStereoGroups()}
+    members = [a.GetIdx() for g in mol.GetStereoGroups() for a in g.GetAtoms()]
+    if len(members) != len(set(members)):
+        raise SmilesStandardizationInvalidInputError("Overlapping enhanced stereo groups")
     return _Stereo(centers, alkenes, groups)
 
 
@@ -148,10 +151,23 @@ def _input_stereo(mol: Chem.Mol, smiles: str, params: Chem.SmilesParserParams) -
     if not mol.HasProp("_CXSMILES_Data"):
         return _stereo_from_directions(mol)
 
-    cx = re.sub(r"\$[^$]*\$", "", mol.GetProp("_CXSMILES_Data"))
+    base, extension = smiles.split(maxsplit=1)
+    if extension != mol.GetProp("_CXSMILES_Data"):
+        raise SmilesStandardizationInvalidInputError("Unexpected text after the CXSMILES block")
+    cx = re.sub(r"\$[^$]*\$", "", extension)
+    # Global racemic flags and explicitly unknown stereo have no supported
+    # single-key representation. RDKit silently drops some of these fields.
+    if re.search(r"(?:\||,)(?:r(?=,|\||:)|w:|ctu:)", cx):
+        raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
     for members in re.findall(r"(?:\||,)(?:a|[&o]\d+):(\d+(?:,\d+)*)", cx):
         if any(int(idx) >= mol.GetNumAtoms() for idx in members.split(",")):
             raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
+
+    for pairs in re.findall(r"(?:\||,)w[UD]:(\d+\.\d+(?:,\d+\.\d+)*)", cx):
+        for pair in pairs.split(","):
+            atom, bond_index = map(int, pair.split("."))
+            if atom >= mol.GetNumAtoms() or bond_index >= mol.GetNumBonds():
+                raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
 
     for bond in mol.GetBonds():
         if (
@@ -174,7 +190,6 @@ def _input_stereo(mol: Chem.Mol, smiles: str, params: Chem.SmilesParserParams) -
         raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
 
     # CX wedges/coordinates can override an explicit SMILES tag during parsing.
-    base = smiles.split(maxsplit=1)[0]
     if "@" in base or "/" in base or "\\" in base:
         plain = Chem.MolFromSmiles(base, params)
         plain.UpdatePropertyCache(strict=False)
@@ -197,6 +212,10 @@ def _microstate_mol(smiles: str, bad_atoms_check: bool, wildcard_check: bool) ->
     if len(Chem.GetMolFrags(mol)) != 1:
         raise SmilesStandardizationInvalidInputError("Microstate must be a single connected structure")
     _check_atoms(mol, bad_atoms_check=bad_atoms_check, wildcard_check=wildcard_check)
+    groups = Chem.GetMolSubstanceGroups(mol)
+    if mol.HasProp("_molLinkNodes") or any(group.GetProp("TYPE") != "DAT" for group in groups):
+        raise SmilesStandardizationInvalidInputError("Structural substance groups and link nodes are unsupported")
+    Chem.ClearMolSubstanceGroups(mol)  # Data SGroups are annotations.
     for atom in mol.GetAtoms():
         # Public atom properties include arbitrary CX metadata and atom maps.
         for prop in atom.GetPropNames():
@@ -205,10 +224,15 @@ def _microstate_mol(smiles: str, bad_atoms_check: bool, wildcard_check: bool) ->
     mol.UpdatePropertyCache(strict=False)
     stereo = _input_stereo(mol, smiles, params)
     composition = _composition(mol)
+    # Bracket SMILES radicals may be inferred during sanitization. Only the
+    # radical counts already supplied by the input are constraints here.
+    radicals = {a.GetIdx(): a.GetNumRadicalElectrons() for a in mol.GetAtoms() if a.GetNumRadicalElectrons()}
     charge = Chem.GetFormalCharge(mol)
     _normalize_valence(mol)
     flags = Chem.SanitizeFlags
     Chem.SanitizeMol(mol, flags.SANITIZE_ALL ^ flags.SANITIZE_CLEANUP ^ flags.SANITIZE_CLEANUP_ORGANOMETALLICS)
+    if any(mol.GetAtomWithIdx(idx).GetNumRadicalElectrons() != count for idx, count in radicals.items()):
+        raise SmilesStandardizationInvalidInputError("Explicit radical count changed")
     Chem.AssignStereochemistry(mol, cleanIt=True, force=True)
     mol = Chem.RemoveHs(mol, Chem.RemoveHsParameters(), sanitize=False)
     mol.UpdatePropertyCache()
@@ -241,8 +265,11 @@ def standardize_microstate(
     """
     if not isinstance(smiles, str) or not smiles.strip():
         raise SmilesStandardizationInvalidInputError("Expected a nonempty SMILES string")
+    smiles = smiles.strip()
+    if len(smiles.splitlines()) != 1:
+        raise SmilesStandardizationInvalidInputError("Expected a single SMILES record")
     try:
-        mol = _microstate_mol(smiles.strip(), bad_atoms_check, wildcard_check)
+        mol = _microstate_mol(smiles, bad_atoms_check, wildcard_check)
         result = MicrostateResult(_coordinate_free_cxsmiles(mol), Chem.GetFormalCharge(mol))
         reread = _microstate_mol(result.microstate_smiles, bad_atoms_check, wildcard_check)
         if (

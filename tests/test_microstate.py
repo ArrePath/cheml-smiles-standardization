@@ -44,7 +44,10 @@ def test_nitro_resonance_preserves_oxygen_isotope_across_input_order() -> None:
     assert standardize_microstate(result.microstate_smiles) == result
 
 
-@pytest.mark.parametrize("smiles", ["", "C1CC", "C[NH4+]", "C[NH3+].[Cl-]", "C.C"])
+@pytest.mark.parametrize(
+    "smiles",
+    ["", "C1CC", "C[NH4+]", "C[NH3+].[Cl-]", "C.C", "C\nN", "CC |atomProp:0.a.b|.Cl", "C[C@H](F)Br |o1:1,&1:1|"],
+)
 def test_invalid_or_disconnected_input(smiles: str) -> None:
     with pytest.raises(SmilesStandardizationInvalidInputError):
         standardize_microstate(smiles)
@@ -102,7 +105,7 @@ def test_microstate_policy_digest_depends_on_each_runtime_version(monkeypatch: p
     assert get_microstate_policy()["canonicalization_id"] != default
 
 
-@pytest.mark.parametrize("smiles", ["C/C=C", "CC(F)Br |wU:1.1|", "F[C@H](Cl)Br |&1:1,19|"])
+@pytest.mark.parametrize("smiles", ["C/C=C", "CC(F)Br |wU:1.1|", "F[C@H](Cl)Br |&1:1,19|", "CC |wU:0.8|"])
 def test_unresolved_stereo_specification_is_rejected(smiles: str) -> None:
     with pytest.raises(SmilesStandardizationInvalidInputError, match="input_stereo_ignored"):
         standardize_microstate(smiles)
@@ -115,3 +118,21 @@ def test_cx_bond_and_wedge_stereo() -> None:
         standardize_microstate("F/C=C/F |c:1|")
     with pytest.raises(SmilesStandardizationInvalidInputError, match="input_stereo_ignored"):
         standardize_microstate("C[C@@H](F)Br |(0,0,;1,0,;1,1,;2,0,),wU:1.1|")
+
+
+@pytest.mark.parametrize("smiles", ["F[C@H](Cl)Br |r|", "CC(F)Cl |w:1.0|", "FC=CF |ctu:1|"])
+def test_unrepresentable_cx_stereo_is_rejected(smiles: str) -> None:
+    with pytest.raises(SmilesStandardizationInvalidInputError, match="input_stereo_ignored"):
+        standardize_microstate(smiles)
+
+
+def test_substance_groups() -> None:
+    assert standardize_microstate("C[NH3+] |SgD:1:pKa:10.6::::|") == ("C[NH3+]", 1)
+    with pytest.raises(SmilesStandardizationInvalidInputError):
+        standardize_microstate("CCO |Sg:n:0,1,2::ht|")
+
+
+def test_explicit_radical_must_survive() -> None:
+    assert standardize_microstate("[CH3]") == standardize_microstate("[CH3] |^1:0|") == ("[CH3] |^1:0|", 0)
+    with pytest.raises(SmilesStandardizationInvalidInputError):
+        standardize_microstate("[O-][N+](=O)C |^1:0|")
