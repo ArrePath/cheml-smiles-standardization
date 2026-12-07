@@ -1,0 +1,36 @@
+case,input_smiles,microstate_smiles,net_charge
+methylamine,CN,CN,0
+methylamine_explicit,[H]N([H])C,CN,0
+methylammonium,C[NH3+],C[NH3+],1
+methylammonium_explicit,[H][N+]([H])([H])C,C[NH3+],1
+primary_site,CNCC[NH3+],CNCC[NH3+],1
+secondary_site,C[NH2+]CCN,C[NH2+]CCN,1
+glycine_zwitterion,[O-]C(=O)C[NH3+],[NH3+]CC(=O)[O-],0
+glycine_neutral,OC(=O)CN,NCC(=O)O,0
+aromatic_explicit_h,[H]n1cccc1,c1cc[nH]c1,0
+aromatic_cation_explicit_h,[H][n+]1ccccc1,c1cc[nH+]cc1,1
+deuterated_ammonium,[2H][NH2+]C,[2H][NH2+]C,1
+carbon_isotope,[13CH3][NH3+],[13CH3][NH3+],1
+nitro_hypervalent,CN(=O)=O,C[N+](=O)[O-],0
+nitro_charged,O=[N+]([O-])C,C[N+](=O)[O-],0
+sulfoxide_charged,[O-][S+](C)C,CS(C)=O,0
+sulfoxide_neutral,CS(=O)C,CS(C)=O,0
+chiral_sulfoxide,C[S@+]([O-])CC,CC[S@](C)=O,0
+sulfoxide_enantiomer,C[S@@](=O)CC,CC[S@@](C)=O,0
+azide_triple,N#[N+][N-]C,CN=[N+]=[N-],0
+azide_hypervalent,CN=N#N,CN=[N+]=[N-],0
+azide_double,[N-]=[N+]=NC,CN=[N+]=[N-],0
+azide_beside_chiral_center,C[C@H](F)[N-][N+]#N,C[C@H](F)N=[N+]=[N-],0
+tetrahedral,C[C@H](F)Cl,C[C@H](F)Cl,0
+tetrahedral_explicit_h,[H][C@@](C)(F)Cl,C[C@H](F)Cl,0
+tetrahedral_opposite,C[C@@H](F)Cl,C[C@@H](F)Cl,0
+chiral_deuterium,[2H][C@H](F)Cl,[2H][C@H](F)Cl,0
+chiral_ammonium,[H][N@+](C)(CC)CCC,CCC[N@@H+](C)CC,1
+trans_alkene,F/C=C/F,F/C=C/F,0
+cis_alkene,F/C=C\F,F/C=C\F,0
+and_group,"F[C@H](Cl)[C@H](O)C |&1:1,3|","C[C@H](O)[C@@H](F)Cl |&1:1,3|",0
+or_group,"F[C@@H](Cl)[C@@H](O)C |o1:1,3|","C[C@H](O)[C@@H](F)Cl |o1:1,3|",0
+metadata,"CC |(0,0,;1,0,),atomProp:0.note.example|",CC,0
+hydroxybenzoate,[O-]C(=O)c1ccc(O)cc1,O=C([O-])c1ccc(O)cc1,-1
+carboxyphenolate,OC(=O)c1ccc([O-])cc1,O=C(O)c1ccc([O-])cc1,-1
+deuterated_alkene,[2H]/C(F)=C(Cl)/Br,[2H]/C(F)=C(\Cl)Br,0

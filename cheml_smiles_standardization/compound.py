@@ -22,7 +22,7 @@ from .connectivity import (
     is_defined_compound,
     require_defined_compound,
 )
-from .standardization import _rejected_result, standardize_one
+from .standardization import _coordinate_free_cxsmiles, _rejected_result, standardize_one
 
 
 class UnusableStandardizedCompoundError(SmilesStandardizationInvalidInputError):
@@ -185,7 +185,7 @@ def standardize_compound_molfile_frame(df: pd.DataFrame, *, molfile_col: str = "
         if mol is None:
             rows.append((None, None, None, "Could not sanitize source molfile"))
             continue
-        smiles = Chem.MolToCXSmiles(mol, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ALL_BUT_COORDS)
+        smiles = _coordinate_free_cxsmiles(mol)
         outcome = standardize_compound(mol, key_type="mol", forgiving=True)
         result = outcome["result"]
         reason = None if outcome["status"] == "ok" else outcome["status"]
