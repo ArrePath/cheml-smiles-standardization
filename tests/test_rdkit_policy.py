@@ -5,7 +5,7 @@ import pytest
 from scripts.validate_rdkit_policy import validate_rdkit_policy
 
 ROOT = Path(__file__).parents[1]
-MATRIX = ROOT / "docs/compatibility/v3-rdkit-matrix.csv"
+MATRIX = ROOT / "docs/compatibility/v4-rdkit-matrix.csv"
 REFERENCE = "2026.9.2"
 
 

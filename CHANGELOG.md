@@ -4,6 +4,20 @@ All notable changes to this project are documented in this file. The format
 is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 4.0.0 (unreleased)
+
+- Parent keys now preserve cis/trans geometry supplied in CXSMILES and reject
+  contradictory or discarded stereo declarations. Plain output from
+  `standardize_one` reports a loss for stereo that requires CXSMILES, including
+  enhanced stereo relationships and axial bond stereo. The compound API retains its explicit plain-output projection.
+- Carbon-bound organic azides use the same local resonance drawing in both
+  parent and microstate standardization. Parent neutralization still applies
+  to other ionizable groups.
+- The parent policy version advances to 4. Recompute v4 keys from the
+  original structures when migrating stored results. A v3 key alone can
+  have already lost a cis/trans distinction. The package version also
+  contributes to the microstate policy digest.
+
 ## 3.1.2
 
 First public open-source release on PyPI. Releases before 3.1.2 were

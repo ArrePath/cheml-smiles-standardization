@@ -5,10 +5,14 @@ Licensed under the Apache License, Version 2.0; see LICENSE for terms.
 Testing for `standardize_one` method of `cheml_smiles_standardization`.
 """
 
-import pytest
+from collections.abc import Callable
 
-from cheml_smiles_standardization import standardize_one
+import pytest
+from rdkit import Chem
+
+from cheml_smiles_standardization import standardize_compound, standardize_one
 from cheml_smiles_standardization.standardization import (
+    SmilesStandardizationInvalidInputError,
     SmilesStandardizationWildcardError,
 )
 
@@ -64,19 +68,54 @@ def test_return_cxsmiles_true(cxsmiles_example):
     assert "|&" in out["result"]["smiles"]
 
 
-def test_return_cxsmiles_false(cxsmiles_example):
-    """Test that standard SMILES are returned when return_cxsmiles is False."""
-    out = standardize_one(cxsmiles_example, key_type="smiles", return_cxsmiles=False)
-    assert out["status"] == "ok"
-    # Check that the CXSMILES extension is NOT present.
-    assert "|" not in out["result"]["smiles"]
+def test_plain_output_reports_unrepresentable_relative_configuration(cxsmiles_example: str) -> None:
+    with pytest.raises(SmilesStandardizationInvalidInputError, match="Plain SMILES"):
+        standardize_one(cxsmiles_example, return_cxsmiles=False)
+
+
+@pytest.mark.parametrize("operation", [standardize_one, standardize_compound])
+def test_axial_configurations_roundtrip_in_cx_and_report_plain_loss(operation: Callable[..., dict]) -> None:
+    biphenyl = "Cc1cccc(Cl)c1-c1c(Br)cccc1I"
+    for wedge, expected in (("7.6", Chem.BondStereo.STEREOATROPCW), ("7.7", Chem.BondStereo.STEREOATROPCCW)):
+        source = f"{biphenyl} |wU:{wedge}|"
+        cx = operation(source)["result"]["smiles"]
+        mol = Chem.MolFromSmiles(cx)
+        axis = next(
+            b
+            for b in mol.GetBonds()
+            if b.GetBeginAtom().GetIsAromatic() and b.GetEndAtom().GetIsAromatic() and not b.IsInRing()
+        )
+        assert axis.GetStereo() == expected
+        with pytest.raises(SmilesStandardizationInvalidInputError, match="Plain SMILES"):
+            operation(source, return_cxsmiles=False)
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "C1CCCC=CCCCC1 |ctu:5|",
+        "C1CCC/C=C/CCCC1 |t:3|",
+        "C1CCCC=CCCCC1 |c:5|",
+        "CC=CC |ctu:1|",
+    ],
+)
+def test_rejects_cx_stereo_on_an_ineligible_bond(source: str) -> None:
+    with pytest.raises(SmilesStandardizationInvalidInputError):
+        standardize_one(source)
+
+
+def test_acyclic_cx_double_bond_geometry_has_a_plain_representation() -> None:
+    assert standardize_one("FC=CF |c:1|", return_cxsmiles=False)["result"]["smiles"] == r"F/C=C\F"
+
+
+def test_cx_geometry_on_ring_closure_uses_cx_bond_order() -> None:
+    result = standardize_one("C1CCCCCCCCC=1C |t:9|", return_cxsmiles=False)
+    assert result["result"]["smiles"] == r"C/C1=C\CCCCCCCC1"
 
 
 def test_standardize_one_cxsmiles_has_no_coordinate_block():
     """A Mol parsed from a molfile carries a conformer; standardize_one's
     CX-SMILES output must not embed an atom-coordinate block."""
-    from rdkit import Chem
-
     molblock = """ethanol
   Mrv0541 06292112102D
 

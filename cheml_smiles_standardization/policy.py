@@ -17,7 +17,7 @@ from .standardization import (
     SmilesStandardizationKeyTypeError,
 )
 
-CANONICALIZATION_VERSION = 3
+CANONICALIZATION_VERSION = 4
 
 
 def get_canonicalization_policy(

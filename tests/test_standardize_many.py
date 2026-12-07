@@ -46,10 +46,10 @@ def test_return_cxsmiles_true_many(cxsmiles_example):
         assert "|&" in smiles_out["result"]["smiles"]
 
 
-def test_return_cxsmiles_false_many(cxsmiles_example):
-    """Test that standard SMILES are returned for many inputs when return_cxsmiles is False."""
-    input_smiles = [cxsmiles_example for _ in range(3)]
-    all_output = standardize_many(input_smiles, key_type="smiles", return_cxsmiles=False)
-    for smiles_out in all_output:
-        assert smiles_out["status"] == "ok"
-        assert "|" not in smiles_out["result"]["smiles"]
+def test_plain_output_reports_stereo_loss_only_on_affected_rows(cxsmiles_example: str) -> None:
+    rejected, accepted = standardize_many([cxsmiles_example, "C[C@H](F)Cl"], n_jobs=1, return_cxsmiles=False)
+    assert rejected["status"] != "ok"
+    assert rejected["result"]["query"] == cxsmiles_example
+    assert rejected["result"]["smiles"] is None
+    assert accepted["status"] == "ok"
+    assert accepted["result"]["smiles"] == "C[C@H](F)Cl"

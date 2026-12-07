@@ -15,7 +15,7 @@ single-molecule, parallel batch, pandas DataFrame, and scaffold APIs.
 pip install cheml-smiles-standardization
 ```
 
-Canonicalization v3 uses RDKit 2026.9.2 as its reference. The supported builds
+Canonicalization v4 uses RDKit 2026.9.2 as its reference. The supported builds
 are 2026.3.1–2026.3.6 and 2026.9.1–2026.9.3.
 [Release guide and RDKit support by version](https://github.com/ArrePath/cheml-smiles-standardization/blob/main/docs/releases.md)
 
@@ -46,13 +46,23 @@ results = standardize_many(
 )
 ```
 
-`policy["canonicalization_id"]` identifies canonicalization v3 plus the
+`policy["canonicalization_id"]` identifies canonicalization v4 plus the
 identity-affecting options. Compatible package and RDKit builds share that ID;
 `policy["implementation"]` records their exact versions for reproduction.
 
 `standardize_one` runs cleanup → fragment parent → uncharge → optional
 tautomerization → stereo analysis → canonical SMILES/InChI generation. Strict
 mode raises errors; `forgiving=True` returns a serializable error result.
+
+With `return_cxsmiles=False`, the parent API writes ring cis/trans stereo
+as directional SMILES. For example, `C1CCCC=CCCCC1 |t:4|` gives the same
+plain key as `C1CCC/C=C/CCCC1`. If the standardized stereochemistry requires
+CXSMILES, strict mode raises `SmilesStandardizationInvalidInputError` and
+forgiving mode returns an error status with empty keys. Examples include a
+surviving relative stereo group, an explicit unknown bond configuration, and
+axial bond stereo. Carbon-bound organic azides use the same resonance drawing
+in both parent and microstate keys. For example, `C[N-][N+]#N` and `CN=N#N`
+both give `CN=[N+]=[N-]`.
 
 `standardize_one` returns repeatable SMILES and stereo-stripped keys. If the
 RDKit writer cycles, it selects the smallest periodic SMILES that preserves
@@ -72,7 +82,7 @@ for serial execution.
 
 For molecule ingestion, call `cheml_smiles_standardization.standardize_compound`
 on the original SMILES, CXSMILES, InChI, or RDKit molecule. It checks for
-variable structures before fragment selection and uses the v3 canonicalization
+variable structures before fragment selection and uses the v4 canonicalization
 profile for accepted inputs. Defined salts and unresolved stereochemistry are
 eligible. CXSMILES output retains relative stereo groups. For plain SMILES
 output, their members are left unspecified and independently specified

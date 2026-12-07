@@ -1,3 +1,13 @@
+## 2026-12-07 — Plain parent keys must identify the standardized stereoisomer
+
+A caller can use a plain `standardize_one` key as a molecular identifier.
+Choosing an arbitrary member of a relative stereo group, or erasing the
+group's relationship between centers, would give that identifier a different
+meaning. Report unrepresentable stereo in v4. Preserve the compound API's
+documented projection for callers that explicitly request it. Recompute keys
+from source records because a v3 key can already have lost that information.
+[Design](docs/plans/completed/2026-12/parent-cx-and-azides.md)
+
 ## 2026-11-26 — Relative stereochemistry in plain compound keys
 
 Plain SMILES cannot specify that several centers have a relative configuration while their absolute configurations remain unknown. Explicit plain-key requests therefore lose that relationship. Choosing an arbitrary enantiomer would attach measurements to an unsupported absolute structure. The default CXSMILES key preserves the relative configuration for grouping.

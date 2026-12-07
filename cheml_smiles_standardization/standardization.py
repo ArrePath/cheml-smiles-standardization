@@ -26,6 +26,7 @@ from rdkit.Chem.EnumerateStereoisomers import (
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdmolops import MurckoDecompose
 
+from ._stereo import _ATROP, _input_stereo, _stereo, _unknown_bond_stereo
 from .connectivity import SmilesStandardizationError, SmilesStandardizationInvalidInputError
 
 logger = RDLogger.logger()
@@ -87,6 +88,51 @@ class SmilesStandardizationWildcardError(SmilesStandardizationError):
     pass
 
 
+_AZIDE = tuple(
+    Chem.MolFromSmarts("[#6]-" + pattern)
+    for pattern in ("[N-;D2;H0]-[N+;D2;H0]#[N+0;D1;H0]", "[N+0;D2;H0]=[N+0;D2;H0]#[N+0;D1;H0]")
+)
+
+
+def _normalize_organic_azides(mol: Chem.Mol) -> None:
+    """Use the double-bond resonance drawing for carbon-bound azides in place."""
+    for pattern in _AZIDE:
+        for _, attached, central, terminal in mol.GetSubstructMatches(pattern, maxMatches=0):
+            mol.GetAtomWithIdx(attached).SetFormalCharge(0)
+            mol.GetAtomWithIdx(central).SetFormalCharge(1)
+            mol.GetAtomWithIdx(terminal).SetFormalCharge(-1)
+            mol.GetBondBetweenAtoms(attached, central).SetBondType(Chem.BondType.DOUBLE)
+            mol.GetBondBetweenAtoms(central, terminal).SetBondType(Chem.BondType.DOUBLE)
+
+
+class _RelativeStereoLoss(SmilesStandardizationInvalidInputError):
+    """The cleaned parent has a relative configuration requiring CXSMILES."""
+
+    def __init__(self, parent: Chem.Mol) -> None:
+        super().__init__("Plain SMILES cannot represent the parent's enhanced stereo group")
+        self.parent = parent
+
+
+def _plain_parent_smiles(parent: Chem.Mol) -> str:
+    relative = [g for g in parent.GetStereoGroups() if g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE]
+    grouped_axes = {b.GetIdx() for g in relative for b in g.GetBonds()}
+    if any(
+        _unknown_bond_stereo(b) or (b.GetStereo() in _ATROP and b.GetIdx() not in grouped_axes)
+        for b in parent.GetBonds()
+    ):
+        raise SmilesStandardizationInvalidInputError("Plain SMILES cannot preserve the parent's explicit bond stereo")
+    if grouped_axes:
+        # Even a single absolute axial configuration needs a CX wedge.
+        raise _RelativeStereoLoss(parent)
+    if relative:
+        # A meso structure can have a redundant relative group describing only
+        # one distinct configuration. RDKit removes such groups by symmetry.
+        parent = Chem.CanonicalizeStereoGroups(parent, Chem.StereoGroupAbsOptions.NeverInclude)
+        if parent.GetStereoGroups():
+            raise _RelativeStereoLoss(parent)
+    return Chem.MolToSmiles(parent)
+
+
 def _check_atoms(mol: Chem.Mol, *, bad_atoms_check: bool, wildcard_check: bool) -> None:
     if bad_atoms_check and mol.HasSubstructMatch(BAD_ATOMS):
         raise SmilesStandardizationBadAtomsError("Molecule contains atypical elements. Cannot standardize.")
@@ -113,9 +159,19 @@ def _enable_rdkit_logging() -> None:
     RDLogger.EnableLog("rdApp")
 
 
+def _single_smiles_record(smiles: str) -> str:
+    if not isinstance(smiles, str):
+        raise SmilesStandardizationInvalidInputError("Expected a SMILES string")
+    # RDKit stops reading at a newline, even when stereo annotations follow it.
+    smiles = smiles.strip()
+    if len(smiles.splitlines()) > 1:
+        raise SmilesStandardizationInvalidInputError("Expected a single SMILES record")
+    return smiles
+
+
 def _dispatch_key(key: str, key_type: str, sanitize: bool = False) -> Chem.rdchem.Mol:
     if key_type == "smiles":
-        return Chem.MolFromSmiles(key, sanitize=sanitize)
+        return Chem.MolFromSmiles(_single_smiles_record(key), sanitize=sanitize)
     elif key_type == "inchi":
         return Chem.MolFromInchi(key, sanitize=sanitize)
     elif key_type == "mol":
@@ -149,6 +205,24 @@ def _standardize_once(
         _disable_rdkit_logging()
 
         _check_atoms(mol, bad_atoms_check=bad_atoms_check, wildcard_check=wildcard_check)
+        if key_type == "mol":
+            mol = Chem.Mol(mol)  # Keep the caller's resonance drawing intact.
+        if mol.NeedsUpdatePropertyCache():
+            mol.UpdatePropertyCache(strict=False)
+        if key_type == "smiles" and mol.HasProp("_CXSMILES_Data"):
+            declared = _input_stereo(mol, key, microstate=False)
+            # Verify before uncharging or fragment selection legitimately
+            # removes stereocenters. Keep the source graph for parent cleanup.
+            checked = Chem.Mol(mol)
+            Chem.SanitizeMol(checked)
+            Chem.AssignStereochemistry(checked, cleanIt=True, force=True)
+            if _stereo(checked) != declared:
+                raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
+        elif key_type == "mol":
+            # A caller may have assigned E/Z on the double bond without
+            # materializing the neighboring directions consumed by Cleanup.
+            Chem.SetDoubleBondNeighborDirections(mol)
+        _normalize_organic_azides(mol)
         # remove Hs, disconnect metals, normalize and reionize the molecule
         clean_mol = rdMolStandardize.Cleanup(mol)
 
@@ -179,7 +253,7 @@ def _standardize_once(
         if return_cxsmiles:
             smiles = _coordinate_free_cxsmiles(parent_taut)
         else:
-            smiles = Chem.MolToSmiles(parent_taut)
+            smiles = _plain_parent_smiles(parent_taut)
 
         if get_stereo_constrained:
             stereo_constrained = len(tuple(EnumerateStereoisomers(parent_taut, options=STEREO_PARAMS))) == 1
@@ -445,9 +519,10 @@ def standardize_one(
             the key 'return_mol', the value of which is the rdkit Mol object of
             the standardized molecule. Only use this if specifically needed,
             otherwise it will make the returned dict un-serializable.
-        return_cxsmiles (bool): If True, CXSMILES will be returned instead of SMILES.
-            CXSMILES are an extension of SMILES that include additional stereochemical
-            information. RDKit can read them as standard SMILES. Defaults to True.
+        return_cxsmiles (bool): Return coordinate-free CXSMILES by default. If False,
+            return plain SMILES when it can express the standardized stereochemistry.
+            Otherwise raise SmilesStandardizationInvalidInputError in strict mode
+            or return empty canonical fields in forgiving mode.
 
 
     Returns:
@@ -603,9 +678,10 @@ def standardize_many(
             the key 'return_mol', the value of which is the rdkit Mol object of
             the standardized molecule. Only use this if specifically needed,
             otherwise it will make the returned dict un-serializable.
-        return_cxsmiles (bool): If True, CXSMILES will be returned instead of SMILES.
-            CXSMILES are an extension of SMILES that include additional stereochemical
-            information. RDKit can read them as standard SMILES. Defaults to True.
+        return_cxsmiles (bool): Return coordinate-free CXSMILES by default. If False,
+            return plain SMILES when it can express the standardized stereochemistry.
+            Record an error status and empty canonical fields for each row whose
+            stereo cannot be expressed in plain SMILES.
         backend (str): The name of the parallel backend to use when `n_jobs` is
             not 1. Available backends: 'multiprocessing', 'loky', 'threading'.
             The default is 'multiprocessing'. See

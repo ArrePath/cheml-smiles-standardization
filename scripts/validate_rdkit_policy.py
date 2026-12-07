@@ -51,7 +51,7 @@ def validate_rdkit_policy(pyproject_path: Path, matrix_path: Path, *, reference:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pyproject", default="pyproject.toml")
-    parser.add_argument("--matrix", default="docs/compatibility/v3-rdkit-matrix.csv")
+    parser.add_argument("--matrix", default="docs/compatibility/v4-rdkit-matrix.csv")
     parser.add_argument("--reference", default="2026.9.2")
     args = parser.parse_args()
     versions = validate_rdkit_policy(Path(args.pyproject), Path(args.matrix), reference=args.reference)
