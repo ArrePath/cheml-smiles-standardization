@@ -7,6 +7,7 @@ Canonicalization compatibility identity and runtime provenance.
 
 import hashlib
 import json
+from typing import Any
 
 from rdkit import rdBase
 
@@ -50,3 +51,32 @@ def get_canonicalization_policy(
             "rdkit_version": rdBase.rdkitVersion,
         },
     }
+
+
+def get_microstate_policy(*, bad_atoms_check: bool = True, wildcard_check: bool = True) -> dict[str, Any]:
+    """Describe the microstate canonicalization policy and compute its identity.
+
+    Args:
+        bad_atoms_check: Whether to reject atypical elements.
+        wildcard_check: Whether to reject wildcard atoms.
+
+    Returns:
+        The effective policy, implementation versions, and a SHA-256 digest
+        covering both. Changing the package or RDKit version changes the ID.
+    """
+    policy = {
+        "canonicalization": {
+            "name": "microstate",
+            "version": 1,
+            "parameters": {
+                "bad_atoms_check": bool(bad_atoms_check),
+                "wildcard_check": bool(wildcard_check),
+            },
+        },
+        "implementation": {
+            "package_version": PACKAGE_VERSION,
+            "rdkit_version": rdBase.rdkitVersion,
+        },
+    }
+    payload = json.dumps(policy, sort_keys=True, separators=(",", ":")).encode()
+    return {**policy, "canonicalization_id": "sha256:" + hashlib.sha256(payload).hexdigest()}

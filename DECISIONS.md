@@ -17,3 +17,12 @@ InChIKey. InChI can infer double-bond stereo from a drawing when the molecular
 graph leaves it unspecified. Choosing the coordinate-derived identifier
 would make a lookup key depend on the layout. Preserve the original
 coordinates in the optional molecule for callers that need the depiction.
+
+## 2026-12-07 — Microstate policy identity includes the runtime versions
+
+A microstate key identifies the supplied protonation sites and stereo. We
+include the package and RDKit versions in its policy digest because a change
+in the CXSMILES writer can change that key. The parent policy can rely on its
+separate cross-version compatibility matrix. Extending that guarantee to
+microstates would require equivalent evidence for the new transformations.
+[Design](docs/plans/completed/2026-12/charge-preserving-microstates.md)

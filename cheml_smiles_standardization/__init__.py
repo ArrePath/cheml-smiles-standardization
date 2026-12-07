@@ -35,6 +35,9 @@ __all__ = [
     "SmilesStandardizationKeyTypeError",
     "SmilesStandardizationWildcardError",
     "get_canonicalization_policy",
+    "get_microstate_policy",
+    "MicrostateResult",
+    "standardize_microstate",
     "standardize_one",
     "standardize_orbit",
     "standardize_many",
@@ -54,7 +57,8 @@ from .standardization import (
     standardize_one,
     standardize_orbit,
 )
-from .policy import CANONICALIZATION_VERSION, get_canonicalization_policy
+from .microstate import MicrostateResult, standardize_microstate
+from .policy import CANONICALIZATION_VERSION, get_canonicalization_policy, get_microstate_policy
 from .connectivity import (
     AmbiguousCompoundError,
     InvalidCompoundInputError,

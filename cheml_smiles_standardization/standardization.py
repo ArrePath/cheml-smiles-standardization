@@ -19,7 +19,6 @@ from typing import Collection, Dict, List, Optional, Union
 from joblib import Parallel, delayed
 import pandas as pd
 from rdkit import Chem, RDLogger, rdBase
-from rdkit.Chem import rdmolfiles
 from rdkit.Chem.EnumerateStereoisomers import (
     EnumerateStereoisomers,
     StereoEnumerationOptions,
@@ -88,6 +87,18 @@ class SmilesStandardizationWildcardError(SmilesStandardizationError):
     pass
 
 
+def _check_atoms(mol: Chem.Mol, *, bad_atoms_check: bool, wildcard_check: bool) -> None:
+    if bad_atoms_check and mol.HasSubstructMatch(BAD_ATOMS):
+        raise SmilesStandardizationBadAtomsError("Molecule contains atypical elements. Cannot standardize.")
+    if wildcard_check and any(atom.GetAtomicNum() == 0 for atom in mol.GetAtoms()):
+        raise SmilesStandardizationWildcardError("Molecule contains wildcard character. Cannot standardize")
+
+
+def _coordinate_free_cxsmiles(mol: Chem.Mol) -> str:
+    """Write canonical isomeric CXSMILES including enhanced stereo and excluding coordinates."""
+    return Chem.MolToCXSmiles(mol, Chem.SmilesWriteParams(), Chem.CXSmilesFields.CX_ALL_BUT_COORDS)
+
+
 def _disable_rdkit_logging() -> None:
     """Disable warnings from logger and rdkit as standardization can generate many."""
     logger.setLevel(RDLogger.CRITICAL)
@@ -137,15 +148,7 @@ def _standardize_once(
             raise SmilesStandardizationInvalidInputError("Could not parse molecular input")
         _disable_rdkit_logging()
 
-        # check for bad atoms
-        if bad_atoms_check:
-            if mol.HasSubstructMatch(BAD_ATOMS):
-                raise SmilesStandardizationBadAtomsError("Molecule contains atypical elements. Cannot standardize.")
-        # check for wildcards
-        if wildcard_check:
-            for atom in mol.GetAtoms():
-                if atom.GetAtomicNum() == 0:
-                    raise SmilesStandardizationWildcardError("Molecule contains wildcard character. Cannot standardize")
+        _check_atoms(mol, bad_atoms_check=bad_atoms_check, wildcard_check=wildcard_check)
         # remove Hs, disconnect metals, normalize and reionize the molecule
         clean_mol = rdMolStandardize.Cleanup(mol)
 
@@ -174,14 +177,7 @@ def _standardize_once(
 
         # check if we are missing any stereo information
         if return_cxsmiles:
-            # CX-SMILES with stereo (enhanced stereo, wedge bonds) but
-            # WITHOUT the atom-coordinate block — a standardized SMILES is
-            # a canonical/lookup string; embedded coordinates are noise.
-            smiles = Chem.MolToCXSmiles(
-                parent_taut,
-                Chem.SmilesWriteParams(),
-                rdmolfiles.CXSmilesFields.CX_ALL_BUT_COORDS,
-            )
+            smiles = _coordinate_free_cxsmiles(parent_taut)
         else:
             smiles = Chem.MolToSmiles(parent_taut)
 
@@ -708,7 +704,6 @@ def standardize_molfile_frame(df: pd.DataFrame, *, molfile_col: str = "molfile")
         )
 
     result = df.copy()
-    params = Chem.SmilesWriteParams()
 
     smiles_col: List[Optional[str]] = []
     standard_col: List[Optional[str]] = []
@@ -727,7 +722,7 @@ def standardize_molfile_frame(df: pd.DataFrame, *, molfile_col: str = "molfile")
 
         if mol is not None:
             try:
-                smiles = Chem.MolToCXSmiles(mol, params, rdmolfiles.CXSmilesFields.CX_ALL_BUT_COORDS)
+                smiles = _coordinate_free_cxsmiles(mol)
             except Exception:
                 smiles = None
             if not smiles:
