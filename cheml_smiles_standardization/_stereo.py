@@ -58,6 +58,18 @@ def _unknown_bond_stereo(bond: Chem.Bond) -> bool:
     )
 
 
+def _has_unknown_configuration(mol: Chem.Mol) -> bool:
+    if not any(_unknown_bond_stereo(b) for b in mol.GetBonds()):
+        return False
+    perceived = Chem.Mol(mol)
+    # FindPotentialStereo uses the bond direction to detect unknown E/Z
+    # from a neighboring wavy bond. Raw CX input can carry only the property.
+    for bond in perceived.GetBonds():
+        if bond.HasProp("_UnknownStereo"):
+            bond.SetBondDir(Chem.BondDir.UNKNOWN)
+    return any(info.specified == Chem.StereoSpecified.Unknown for info in Chem.FindPotentialStereo(perceived))
+
+
 class _Stereo(NamedTuple):
     centers: dict[int, bool | tuple[Chem.ChiralType, int]]
     alkenes: dict[tuple[int, int], bool]
@@ -125,6 +137,13 @@ def _stereo_from_directions(mol: Chem.Mol) -> _Stereo:
     return _stereo(mol)
 
 
+def _sanitized_stereo(mol: Chem.Mol) -> _Stereo:
+    checked = Chem.Mol(mol)
+    Chem.SanitizeMol(checked)
+    Chem.AssignStereochemistry(checked, cleanIt=True, force=True)
+    return _stereo(checked)
+
+
 def _input_stereo(mol: Chem.Mol, smiles: str, *, microstate: bool) -> _Stereo:
     """Check stereo annotations that RDKit can discard or overwrite while parsing CX."""
     if not mol.HasProp("_CXSMILES_Data"):
@@ -183,13 +202,13 @@ def _input_stereo(mol: Chem.Mol, smiles: str, *, microstate: bool) -> _Stereo:
             ):
                 raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
 
-    for bond in mol.GetBonds():
-        if (
-            bond.HasProp("_MolFileBondCfg")
-            and bond.GetIntProp("_MolFileBondCfg") in (1, 3)
-            and bond.GetBeginAtom().GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED
-            and bond.GetBeginAtomIdx() not in atrop_ends
-        ):
+    wedged = {
+        b.GetBeginAtomIdx()
+        for b in mol.GetBonds()
+        if b.HasProp("_MolFileBondCfg") and b.GetIntProp("_MolFileBondCfg") in (1, 3)
+    }
+    for idx in wedged - atrop_ends:
+        if mol.GetAtomWithIdx(idx).GetChiralTag() == Chem.ChiralType.CHI_UNSPECIFIED:
             raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
 
     # CX c/t fields encode geometry directly on the bond. Reading slash
@@ -200,6 +219,7 @@ def _input_stereo(mol: Chem.Mol, smiles: str, *, microstate: bool) -> _Stereo:
         raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
 
     # CX wedges/coordinates can override an explicit SMILES tag during parsing.
+    plain = None
     if "@" in base or "/" in base or "\\" in base:
         plain = Chem.MolFromSmiles(base, sanitize=False)
         plain.UpdatePropertyCache(strict=False)
@@ -210,4 +230,19 @@ def _input_stereo(mol: Chem.Mol, smiles: str, *, microstate: bool) -> _Stereo:
             raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
     if cx_alkenes:
         Chem.SetDoubleBondNeighborDirections(mol)
+    if not microstate:
+        # Check before fragment selection or neutralization can legitimately
+        # remove stereo. Native tags at non-stereogenic sites follow the
+        # same cleanup as the base SMILES, including when it has CX metadata.
+        verified = _sanitized_stereo(mol)
+        if parsed != verified and plain is not None:
+            native = _sanitized_stereo(plain)
+            redundant_atoms = declared.centers.keys() - native.centers.keys()
+            redundant_bonds = declared.alkenes.keys() - native.alkenes.keys()
+            for atom in redundant_atoms - wedged - verified.centers.keys():
+                del parsed.centers[atom]
+            for bond in redundant_bonds - cx_alkenes.keys() - verified.alkenes.keys():
+                del parsed.alkenes[bond]
+        if parsed != verified:
+            raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
     return parsed

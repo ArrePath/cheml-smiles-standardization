@@ -60,7 +60,9 @@ plain key as `C1CCC/C=C/CCCC1`. If the standardized stereochemistry requires
 CXSMILES, strict mode raises `SmilesStandardizationInvalidInputError` and
 forgiving mode returns an error status with empty keys. Examples include a
 surviving relative stereo group, an explicit unknown bond configuration, and
-axial bond stereo. Carbon-bound organic azides use the same resonance drawing
+axial bond stereo. An explicit CX ring geometry that RDKit discards during
+sanitization also produces an error. Wavy marks on non-stereogenic sites
+can be omitted from plain output. Carbon-bound organic azides use the same resonance drawing
 in both parent and microstate keys. For example, `C[N-][N+]#N` and `CN=N#N`
 both give `CN=[N+]=[N-]`.
 

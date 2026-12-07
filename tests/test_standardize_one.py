@@ -104,6 +104,31 @@ def test_rejects_cx_stereo_on_an_ineligible_bond(source: str) -> None:
         standardize_one(source)
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("CC(C)(C)C |w:1.0|", "CC(C)(C)C"),
+        ("CC(C)=C(C)C |w:2.1|", "CC(C)=C(C)C"),
+        ("C[NH+](CC)CCC |w:1.0|", "CCCN(C)CC"),
+        ("C[C@H](F)CC(C)(C)C |w:4.3|", "C[C@H](F)CC(C)(C)C"),
+    ],
+)
+def test_plain_smiles_omits_wavy_bond_without_stereogenic_element(source: str, expected: str) -> None:
+    assert standardize_one(source, return_cxsmiles=False)["result"]["smiles"] == expected
+
+
+def test_plain_smiles_accepts_tert_butanol_from_a_wavy_v2000_bond() -> None:
+    drawn = Chem.MolFromSmiles("CC(C)(C)O")
+    drawn.GetBondWithIdx(0).SetBondDir(Chem.BondDir.UNKNOWN)
+    mol = Chem.MolFromMolBlock(Chem.MolToMolBlock(drawn, forceV3000=False))
+    assert standardize_one(mol, key_type="mol", return_cxsmiles=False)["result"]["smiles"] == "CC(C)(C)O"
+
+
+def test_plain_smiles_reports_wavy_bond_next_to_stereogenic_alkene() -> None:
+    with pytest.raises(SmilesStandardizationInvalidInputError, match="Plain SMILES"):
+        standardize_one("CC=CF |w:1.0|", return_cxsmiles=False)
+
+
 def test_acyclic_cx_double_bond_geometry_has_a_plain_representation() -> None:
     assert standardize_one("FC=CF |c:1|", return_cxsmiles=False)["result"]["smiles"] == r"F/C=C\F"
 

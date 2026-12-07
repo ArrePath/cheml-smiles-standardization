@@ -235,6 +235,19 @@ def test_parent_rejects_conflicting_or_discarded_cx_stereo(source: str) -> None:
     assert outcome["result"]["smiles"] is None
 
 
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("C[C@H](C)C |atomProp:0.a.b|", "CC(C)C"),
+        ("C[C@H](C)C |(0,0,;1,0,;1,1,;2,0,)|", "CC(C)C"),
+        ("CC/C=C(/C)C |atomProp:0.a.b|", "CCC=C(C)C"),
+        ("C[C@H](C)C1CCCC=CCCCC1 |t:7|", "CC(C)C1CCC/C=C/CCCC1"),
+    ],
+)
+def test_parent_cleans_redundant_native_stereo_in_cx_input(source: str, expected: str) -> None:
+    assert standardize_one(source, return_cxsmiles=False)["result"]["smiles"] == expected
+
+
 def test_compound_checks_source_before_plain_relative_stereo_projection() -> None:
     with pytest.raises(SmilesStandardizationInvalidInputError):
         standardize_compound("C[C@H](F)[C@H](Br)Cl |&1:1,r|", return_cxsmiles=False)
@@ -269,7 +282,7 @@ def test_relative_axial_stereo_survives_cx_and_projects_only_on_compound_request
     assert standardize_compound(source, return_cxsmiles=False)["result"]["smiles"] == biphenyl
 
 
-def test_relative_projection_keeps_an_independent_axial_configuration() -> None:
+def test_relative_projection_reports_loss_of_an_independent_axial_configuration() -> None:
     source = "Cc1cccc(Cl)c1-c1c(Br)ccc(Cc2cccc(Cl)c2-c2c(Br)cccc2I)c1I |wU:7.6,21.21,&1:7|"
     with pytest.raises(SmilesStandardizationInvalidInputError, match="explicit bond stereo"):
         standardize_compound(source, return_cxsmiles=False)

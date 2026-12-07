@@ -27,7 +27,7 @@ from rdkit.Chem.EnumerateStereoisomers import (
 from rdkit.Chem.MolStandardize import rdMolStandardize
 from rdkit.Chem.rdmolops import MurckoDecompose
 
-from ._stereo import _ATROP, _input_stereo, _stereo, _unknown_bond_stereo
+from ._stereo import _ATROP, _has_unknown_configuration, _input_stereo
 from .connectivity import SmilesStandardizationError, SmilesStandardizationInvalidInputError
 
 logger = RDLogger.logger()
@@ -117,9 +117,8 @@ class _RelativeStereoLoss(SmilesStandardizationInvalidInputError):
 def _plain_parent_smiles(parent: Chem.Mol) -> str:
     relative = [g for g in parent.GetStereoGroups() if g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE]
     grouped_axes = {b.GetIdx() for g in relative for b in g.GetBonds()}
-    if any(
-        _unknown_bond_stereo(b) or (b.GetStereo() in _ATROP and b.GetIdx() not in grouped_axes)
-        for b in parent.GetBonds()
+    if _has_unknown_configuration(parent) or any(
+        b.GetStereo() in _ATROP and b.GetIdx() not in grouped_axes for b in parent.GetBonds()
     ):
         raise SmilesStandardizationInvalidInputError("Plain SMILES cannot preserve the parent's explicit bond stereo")
     if grouped_axes:
@@ -211,14 +210,7 @@ def _standardize_once(
         if mol.NeedsUpdatePropertyCache():
             mol.UpdatePropertyCache(strict=False)
         if key_type == "smiles" and mol.HasProp("_CXSMILES_Data"):
-            declared = _input_stereo(mol, key, microstate=False)
-            # Verify before uncharging or fragment selection legitimately
-            # removes stereocenters. Keep the source graph for parent cleanup.
-            checked = Chem.Mol(mol)
-            Chem.SanitizeMol(checked)
-            Chem.AssignStereochemistry(checked, cleanIt=True, force=True)
-            if _stereo(checked) != declared:
-                raise SmilesStandardizationInvalidInputError("input_stereo_ignored")
+            _input_stereo(mol, key, microstate=False)
         elif key_type == "mol":
             # A caller may have assigned E/Z on the double bond without
             # materializing the neighboring directions consumed by Cleanup.
