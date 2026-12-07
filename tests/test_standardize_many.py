@@ -5,7 +5,12 @@ Licensed under the Apache License, Version 2.0; see LICENSE for terms.
 Testing for `standardize_many` method of `cheml_smiles_standardization`.
 """
 
-from cheml_smiles_standardization import standardize_many
+from collections.abc import Callable
+
+import pytest
+from rdkit import Chem
+
+from cheml_smiles_standardization import standardize_compounds, standardize_many
 
 
 def test_penicillin_standardization_many(test_smiles):
@@ -53,3 +58,20 @@ def test_plain_output_reports_stereo_loss_only_on_affected_rows(cxsmiles_example
     assert rejected["result"]["smiles"] is None
     assert accepted["status"] == "ok"
     assert accepted["result"]["smiles"] == "C[C@H](F)Cl"
+
+
+@pytest.mark.parametrize("operation", [standardize_many, standardize_compounds])
+def test_process_batch_preserves_explicit_unknown_bond(operation: Callable[..., list[dict]]) -> None:
+    source = "CC(F)Br |w:1.0|"
+    mol = Chem.MolFromSmiles(source, sanitize=False)
+    (outcome,) = operation([mol], key_type="mol", n_jobs=2, return_mol=True)
+    assert outcome["status"] == "ok"
+    result = outcome["result"]
+    assert result["smiles"] == source
+    assert Chem.MolToCXSmiles(result["query"]) == source
+    assert Chem.MolToCXSmiles(result["smiles_mol"]) == source
+
+    (rejected,) = operation([mol], key_type="mol", n_jobs=2, return_cxsmiles=False)
+    assert "Plain SMILES" in rejected["status"]
+    assert rejected["result"]["smiles"] is None
+    assert Chem.MolToCXSmiles(rejected["result"]["query"]) == source

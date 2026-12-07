@@ -11,7 +11,6 @@ from collections.abc import Collection
 from typing import Any
 
 import pandas as pd
-from joblib import Parallel, delayed
 from rdkit import Chem
 
 from .connectivity import (
@@ -26,6 +25,7 @@ from .standardization import (
     _RelativeStereoLoss,
     _coordinate_free_cxsmiles,
     _rejected_result,
+    _standardize_batch,
     standardize_one,
 )
 
@@ -120,12 +120,6 @@ def standardize_compound(
         return _rejected_result(key, key_type, options.get("return_mol", False), f"error, exception: {exc}")
 
 
-def _standardize_batch_row(key: str | Chem.Mol | bytes, key_type: str, options: dict) -> dict:
-    if isinstance(key, bytes):
-        key = Chem.Mol(key)
-    return standardize_compound(key, key_type=key_type, forgiving=True, **options)
-
-
 def standardize_compounds(
     keys: Collection[str | Chem.Mol],
     key_type: str = "smiles",
@@ -146,15 +140,7 @@ def standardize_compounds(
     Returns:
         One result per input row.
     """
-    # RDKit's default process pickle drops link nodes and generic atom labels.
-    # Preserve the original properties across the process boundary.
-    rows = (
-        key.ToBinary(Chem.PropertyPickleOptions.AllProps) if isinstance(key, Chem.Mol) and n_jobs != 1 else key
-        for key in keys
-    )
-    return Parallel(n_jobs=n_jobs, backend=backend)(
-        delayed(_standardize_batch_row)(key, key_type, options) for key in rows
-    )
+    return _standardize_batch(standardize_compound, keys, backend, n_jobs, key_type=key_type, **options)
 
 
 def standardize_compound_molfile_frame(df: pd.DataFrame, *, molfile_col: str = "molfile") -> pd.DataFrame:

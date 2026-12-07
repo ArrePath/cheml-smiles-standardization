@@ -13,8 +13,9 @@ databases that might denote the same molecule with different SMILES strings.
 """
 
 from collections import Counter, defaultdict, deque
+from collections.abc import Callable
 from traceback import format_exc
-from typing import Collection, Dict, List, Optional, Union
+from typing import Collection, Dict, List, NamedTuple, Optional, Union
 
 from joblib import Parallel, delayed
 import pandas as pd
@@ -647,6 +648,42 @@ def standardize_orbit(
     return orbit
 
 
+# RDKit's default pickle omits properties carrying wavy stereo and compound
+# annotations. Retain them in both directions across process boundaries.
+_MOL_PICKLE_FLAGS = Chem.PropertyPickleOptions.AllProps | Chem.PropertyPickleOptions.CoordsAsDouble
+
+
+class _PackedMol(NamedTuple):
+    binary: bytes
+
+
+def _standardize_batch_row(operation: Callable[..., dict], key: str | _PackedMol, options: dict) -> dict:
+    source = Chem.Mol(key.binary) if isinstance(key, _PackedMol) else key
+    outcome = operation(source, forgiving=True, **options)
+    result = outcome["result"]
+    result["query"] = key
+    if isinstance(result.get("smiles_mol"), Chem.Mol):
+        result["smiles_mol"] = _PackedMol(result["smiles_mol"].ToBinary(_MOL_PICKLE_FLAGS))
+    return outcome
+
+
+def _standardize_batch(
+    operation: Callable[..., dict], keys: Collection[str | Chem.Mol], backend: str, n_jobs: int, **options: object
+) -> list[dict]:
+    if n_jobs == 1:
+        return [operation(key, forgiving=True, **options) for key in keys]
+    rows = (_PackedMol(key.ToBinary(_MOL_PICKLE_FLAGS)) if isinstance(key, Chem.Mol) else key for key in keys)
+    outcomes = Parallel(n_jobs=n_jobs, backend=backend)(
+        delayed(_standardize_batch_row)(operation, k, options) for k in rows
+    )
+    for outcome in outcomes:
+        result = outcome["result"]
+        for field in ("query", "smiles_mol"):
+            if isinstance(result.get(field), _PackedMol):
+                result[field] = Chem.Mol(result[field].binary)
+    return outcomes
+
+
 def standardize_many(
     keys: Collection[Union[str, Chem.Mol]],
     key_type: str = "smiles",
@@ -694,38 +731,19 @@ def standardize_many(
         molecules. See standardize_one for the format.
     """
 
-    if n_jobs == 1:
-        return [
-            standardize_one(
-                k,
-                key_type=key_type,
-                forgiving=True,
-                bad_atoms_check=bad_atoms_check,
-                wildcard_check=wildcard_check,
-                tautomerize=tautomerize,
-                get_stereo_constrained=get_stereo_constrained,
-                return_mol=return_mol,
-                return_cxsmiles=return_cxsmiles,
-            )
-            for k in keys
-        ]
-    else:
-        # the multiprocessing backend works on M1 too
-        # standardize_one will be run in forgiving mode
-        return Parallel(n_jobs=n_jobs, backend=backend)(
-            delayed(standardize_one)(
-                k,
-                key_type=key_type,
-                forgiving=True,
-                bad_atoms_check=bad_atoms_check,
-                wildcard_check=wildcard_check,
-                tautomerize=tautomerize,
-                get_stereo_constrained=get_stereo_constrained,
-                return_mol=return_mol,
-                return_cxsmiles=return_cxsmiles,
-            )
-            for k in keys
-        )
+    return _standardize_batch(
+        standardize_one,
+        keys,
+        backend,
+        n_jobs,
+        key_type=key_type,
+        bad_atoms_check=bad_atoms_check,
+        wildcard_check=wildcard_check,
+        tautomerize=tautomerize,
+        get_stereo_constrained=get_stereo_constrained,
+        return_mol=return_mol,
+        return_cxsmiles=return_cxsmiles,
+    )
 
 
 def standardize_molfile_frame(df: pd.DataFrame, *, molfile_col: str = "molfile") -> pd.DataFrame:
