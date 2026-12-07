@@ -11,7 +11,6 @@ from collections.abc import Collection
 from typing import Any
 
 import pandas as pd
-from joblib import Parallel, delayed
 from rdkit import Chem
 
 from .connectivity import (
@@ -22,7 +21,13 @@ from .connectivity import (
     is_defined_compound,
     require_defined_compound,
 )
-from .standardization import _coordinate_free_cxsmiles, _rejected_result, standardize_one
+from .standardization import (
+    _RelativeStereoLoss,
+    _coordinate_free_cxsmiles,
+    _rejected_result,
+    _standardize_batch,
+    standardize_one,
+)
 
 
 class UnusableStandardizedCompoundError(SmilesStandardizationInvalidInputError):
@@ -50,11 +55,9 @@ def compound_rejection_reason(source: str | Chem.Mol | None, standardized_smiles
     return None
 
 
-def _plain_stereo_input(mol: Chem.Mol) -> str | None:
+def _project_relative_stereo(mol: Chem.Mol) -> str:
     """Project relative stereo into plain SMILES without asserting an absolute configuration."""
     relative = [g for g in mol.GetStereoGroups() if g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE]
-    if not relative:
-        return None
     projected = Chem.RWMol(mol)
     for group in relative:
         for atom in group.GetAtoms():
@@ -71,7 +74,7 @@ def standardize_compound(
     forgiving: bool = False,
     **options: Any,
 ) -> dict:
-    """Admit the original compound, then use the v3 canonicalization profile.
+    """Admit the original compound, then use the v4 canonicalization profile.
 
     Args:
         key: Source molecule before normalization.
@@ -83,26 +86,27 @@ def standardize_compound(
         The standardizer result including source identity and row status.
     """
     try:
-        canonicalizer_input, canonicalizer_type = key, key_type
+        canonicalizer_input = key
         if key_type == "inchi":
             if not isinstance(key, str) or not key.strip():
                 raise InvalidCompoundInputError("Missing source structure")
             mol = Chem.MolFromInchi(key, sanitize=False)
             if mol is None:
                 raise InvalidCompoundInputError("Could not parse source InChI")
-            defined = require_defined_compound(mol)
+            require_defined_compound(mol)
         elif key_type in {"smiles", "mol"}:
             defined = require_defined_compound(key)
             if key_type == "mol":
                 canonicalizer_input = defined
         else:
             raise ValueError(f"No compound admission rule for key_type {key_type!r}")
-        options["return_cxsmiles"] = bool(options.get("return_cxsmiles", True))
-        if not options["return_cxsmiles"]:
-            projected = _plain_stereo_input(defined)
-            if projected is not None:
-                canonicalizer_input, canonicalizer_type = projected, "smiles"
-        outcome = standardize_one(canonicalizer_input, key_type=canonicalizer_type, forgiving=False, **options)
+        try:
+            outcome = standardize_one(canonicalizer_input, key_type=key_type, forgiving=False, **options)
+        except _RelativeStereoLoss as exc:
+            # Only compound admission offers this lossy projection. Working
+            # from the cleaned parent preserves other, representable stereo.
+            canonicalizer_input = _project_relative_stereo(exc.parent)
+            outcome = standardize_one(canonicalizer_input, key_type="smiles", forgiving=False, **options)
         if outcome["status"] != "ok":
             raise RuntimeError(f"Unexpected strict standardizer status: {outcome['status']}")
         require_usable_standardized(outcome["result"]["smiles"])
@@ -114,12 +118,6 @@ def standardize_compound(
         if not forgiving:
             raise
         return _rejected_result(key, key_type, options.get("return_mol", False), f"error, exception: {exc}")
-
-
-def _standardize_batch_row(key: str | Chem.Mol | bytes, key_type: str, options: dict) -> dict:
-    if isinstance(key, bytes):
-        key = Chem.Mol(key)
-    return standardize_compound(key, key_type=key_type, forgiving=True, **options)
 
 
 def standardize_compounds(
@@ -142,15 +140,7 @@ def standardize_compounds(
     Returns:
         One result per input row.
     """
-    # RDKit's default process pickle drops link nodes and generic atom labels.
-    # Preserve the original properties across the process boundary.
-    rows = (
-        key.ToBinary(Chem.PropertyPickleOptions.AllProps) if isinstance(key, Chem.Mol) and n_jobs != 1 else key
-        for key in keys
-    )
-    return Parallel(n_jobs=n_jobs, backend=backend)(
-        delayed(_standardize_batch_row)(key, key_type, options) for key in rows
-    )
+    return _standardize_batch(standardize_compound, keys, backend, n_jobs, key_type=key_type, **options)
 
 
 def standardize_compound_molfile_frame(df: pd.DataFrame, *, molfile_col: str = "molfile") -> pd.DataFrame:

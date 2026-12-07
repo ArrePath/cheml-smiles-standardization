@@ -16,7 +16,7 @@ def _digest(block):
     return "sha256:" + hashlib.sha256(payload).hexdigest()
 
 
-def test_policy_contains_canonicalization_v3_and_runtime_provenance():
+def test_policy_contains_canonicalization_v4_and_runtime_provenance():
     policy = get_canonicalization_policy(
         key_type="smiles",
         bad_atoms_check=True,
@@ -25,7 +25,7 @@ def test_policy_contains_canonicalization_v3_and_runtime_provenance():
         return_cxsmiles=True,
     )
     assert policy["canonicalization"] == {
-        "version": 3,
+        "version": 4,
         "parameters": {
             "key_type": "smiles",
             "bad_atoms_check": True,
