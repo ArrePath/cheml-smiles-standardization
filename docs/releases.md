@@ -9,7 +9,7 @@ Releases before 3.1.2 were distributed privately and are not available on PyPI.
 
 | Package release | Supported RDKit builds | What changed |
 | --- | --- | --- |
-| 4.0.0 (unreleased) | 2026.3.1–2026.3.6 and 2026.9.1–2026.9.3 | Parent canonicalization v4 preserves representable CX stereo in plain SMILES, reports unrepresentable relative stereo, and unifies organic azide resonance drawings. |
+| 4.0.0 (unreleased) | 2026.3.1–2026.3.6 and 2026.9.1–2026.9.3 | Uses RDKit 2026.9.3 as the v4 reference. Parent canonicalization preserves representable CX stereo in plain SMILES, reports unrepresentable relative stereo, and unifies organic azide resonance drawings. |
 | 3.1.2 | 2026.3.1–2026.3.6 and 2026.9.1–2026.9.2 | First public Apache-2.0 release on PyPI. Retains v3 golden outputs, profile IDs, and compound admission behavior unchanged from 3.1.1. |
 | 3.1.1 | 2026.3.1–2026.3.6 and 2026.9.1–2026.9.2 | Fixes atom-order-dependent stereo ranking in `_same_stereo_graph()` on ring-stereo molecules while keeping v3 golden outputs and profile IDs unchanged. |
 | 3.1.0 | 2026.3.1–2026.3.6 and 2026.9.1–2026.9.2 | Adds compound admission before standardization. Its plain keys leave relative stereocenters unspecified and can differ from `standardize_one()`. Existing canonicalization functions keep their v3 keys and profile IDs. |

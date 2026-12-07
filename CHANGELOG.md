@@ -13,10 +13,10 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Carbon-bound organic azides use the same local resonance drawing in both
   parent and microstate standardization. Parent neutralization still applies
   to other ionizable groups.
-- The parent policy version advances to 4. Recompute v4 keys from the
-  original structures when migrating stored results. A v3 key alone can
-  have already lost a cis/trans distinction. The package version also
-  contributes to the microstate policy digest.
+- Parent canonicalization v4 uses RDKit 2026.9.3 as its reference.
+  Recompute v4 keys from the original structures when migrating stored
+  results. A v3 key can already have lost a cis/trans distinction. The
+  package version also contributes to the microstate policy digest.
 
 ## 3.1.2
 

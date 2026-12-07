@@ -19,6 +19,9 @@ except ModuleNotFoundError:  # Python 3.10
     import tomli as tomllib
 
 
+RDKIT_REFERENCE = "2026.9.3"
+
+
 def validate_rdkit_policy(pyproject_path: Path, matrix_path: Path, *, reference: str) -> tuple[str, ...]:
     """Return admitted versions or raise when metadata and evidence disagree."""
     with open(pyproject_path, "rb") as f:
@@ -52,7 +55,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--pyproject", default="pyproject.toml")
     parser.add_argument("--matrix", default="docs/compatibility/v4-rdkit-matrix.csv")
-    parser.add_argument("--reference", default="2026.9.2")
+    parser.add_argument("--reference", default=RDKIT_REFERENCE)
     args = parser.parse_args()
     versions = validate_rdkit_policy(Path(args.pyproject), Path(args.matrix), reference=args.reference)
     print("RDKit policy validated:", ", ".join(versions))

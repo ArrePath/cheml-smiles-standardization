@@ -8,7 +8,7 @@ nox.options.default_venv_backend = "uv"
 
 # Candidate window, reference, and evidence-backed supported range.
 RDKIT_CANDIDATE_MIN = "2024.3.1"
-RDKIT_REFERENCE = "2026.9.2"
+RDKIT_REFERENCE = "2026.9.3"
 PYTHON = os.environ.get("NOX_PYTHON", "3.11")
 MATRIX_PATH = Path(__file__).parent / "docs/compatibility/v4-rdkit-matrix.csv"
 

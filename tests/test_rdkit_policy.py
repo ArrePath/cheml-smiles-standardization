@@ -2,15 +2,14 @@ from pathlib import Path
 
 import pytest
 
-from scripts.validate_rdkit_policy import validate_rdkit_policy
+from scripts.validate_rdkit_policy import RDKIT_REFERENCE, validate_rdkit_policy
 
 ROOT = Path(__file__).parents[1]
 MATRIX = ROOT / "docs/compatibility/v4-rdkit-matrix.csv"
-REFERENCE = "2026.9.2"
 
 
 def test_package_requirement_matches_admitted_evidence() -> None:
-    assert validate_rdkit_policy(ROOT / "pyproject.toml", MATRIX, reference=REFERENCE) == (
+    assert validate_rdkit_policy(ROOT / "pyproject.toml", MATRIX, reference=RDKIT_REFERENCE) == (
         "2026.3.1",
         "2026.3.2",
         "2026.3.3",
@@ -35,7 +34,7 @@ def test_validation_rejects_invalid_requirement(tmp_path: Path, requirement: str
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(f'[project]\ndependencies = ["{requirement}"]\n')
     with pytest.raises(ValueError, match=match):
-        validate_rdkit_policy(pyproject, MATRIX, reference=REFERENCE)
+        validate_rdkit_policy(pyproject, MATRIX, reference=RDKIT_REFERENCE)
 
 
 def test_validation_rejects_non_passing_reference(tmp_path: Path) -> None:
