@@ -4,7 +4,25 @@ All notable changes to this project are documented in this file. The format
 is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the
 project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 4.0.0 (unreleased)
+## 4.0.1
+
+### Fixed
+
+- Dropped the Standard InChI gate in `_faithful_smiles()` so valid molecules
+  with `STEREO_AND`/`STEREO_OR` enhanced stereo groups drawn in a non-canonical
+  enantiomer orientation (e.g., V3000 `MDLV30/STERAC1` molfiles or
+  non-canonical CXSMILES) are no longer falsely rejected, and derived returned
+  `inchi` and `inchikey` from the selected canonical candidate so equivalent
+  drawings converge to identical identifiers.
+- Hardened `_same_stereo_graph()` and `_faithful_smiles()` without the InChI
+  gate: matched atoms now verify total hydrogen counts, mixed
+  axial/tetrahedral relative stereo groups cannot silently invert their
+  tetrahedral centers without verifiable axial inversion, and 3D conformers
+  whose coordinates disagree with the explicit stereo graph are rejected.
+- Parent canonicalization compatibility version (v4), profile IDs, supported
+  RDKit range, and golden outputs are unchanged from 4.0.0.
+
+## 4.0.0
 
 - Parent keys now preserve cis/trans geometry supplied in CXSMILES and reject
   contradictory or discarded stereo declarations. Plain output from
