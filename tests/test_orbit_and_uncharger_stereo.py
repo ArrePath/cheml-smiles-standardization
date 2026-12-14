@@ -5,7 +5,7 @@ from itertools import pairwise
 import pandas as pd
 import pytest
 from rdkit import Chem
-from rdkit.Chem import rdDepictor
+from rdkit.Chem import AllChem, rdDepictor
 
 import cheml_smiles_standardization.standardization as std_module
 from cheml_smiles_standardization import (
@@ -332,3 +332,48 @@ def test_standardize_one_distinguishes_enhanced_stereo_diastereomers() -> None:
     trans_like = standardize_one("C[C@H](F)[C@@H](Cl)Br |&1:1,3|")["result"]
     assert cis_like["smiles"] != trans_like["smiles"]
     assert cis_like["smiles_nostereo"] == trans_like["smiles_nostereo"]
+
+
+@pytest.mark.parametrize("group", ["&1", "o1"], ids=["and-group", "or-group"])
+def test_standardize_one_rejects_unverified_mixed_axial_tetrahedral_flip(group: str) -> None:
+    # RDKit's CXSMILES writer flips the tetrahedral atom without flipping the
+    # coupled atropisomeric bond, turning the second diastereomer into the first.
+    first = f"Cc1cccc(Cl)c1-c1c(Br)cc([C@H](F)Cl)cc1I |wU:7.6,{group}:7,13|"
+    diastereomer = f"Cc1cccc(Cl)c1-c1c(Br)cc([C@@H](F)Cl)cc1I |wU:7.6,{group}:7,13|"
+    assert standardize_one(first)["result"]["smiles"] == first
+    assert standardize_one(Chem.MolFromSmiles(first), key_type="mol")["result"]["smiles"] == first
+    with pytest.raises(SmilesStandardizationError, match="No periodic SMILES"):
+        standardize_one(diastereomer)
+    with pytest.raises(SmilesStandardizationError, match="No periodic SMILES"):
+        standardize_one(Chem.MolFromSmiles(diastereomer), key_type="mol")
+
+
+def test_standardize_one_rejects_3d_conformer_disagreeing_with_graph_stereo() -> None:
+    # Unassigned chiral center with 3D coordinates encodes stereo not in the SMILES graph.
+    unassigned = Chem.AddHs(Chem.MolFromSmiles("CC(F)Cl"))
+    assert AllChem.EmbedMolecule(unassigned, randomSeed=42) == 0
+    unassigned = Chem.RemoveHs(unassigned)
+    with pytest.raises(SmilesStandardizationError, match="No periodic SMILES"):
+        standardize_one(unassigned, key_type="mol")
+
+    # Reflected 3D coordinates contradict an explicit tetrahedral tag.
+    tagged = Chem.AddHs(Chem.MolFromSmiles("C[C@H](F)Cl"))
+    assert AllChem.EmbedMolecule(tagged, randomSeed=42) == 0
+    tagged = Chem.RemoveHs(tagged)
+    consistent = standardize_one(tagged, key_type="mol")["result"]
+    assert consistent["smiles"] == "C[C@H](F)Cl"
+
+    reflected = Chem.Mol(tagged)
+    conf = reflected.GetConformer()
+    for i in range(reflected.GetNumAtoms()):
+        pos = conf.GetAtomPosition(i)
+        conf.SetAtomPosition(i, (-pos.x, pos.y, pos.z))
+    with pytest.raises(SmilesStandardizationError, match="No periodic SMILES"):
+        standardize_one(reflected, key_type="mol")
+
+
+def test_same_stereo_graph_distinguishes_hydrogen_count() -> None:
+    params = Chem.SubstructMatchParameters()
+    params.useChirality = True
+    params.useEnhancedStereo = True
+    assert std_module._same_stereo_graph(Chem.MolFromSmiles("PC"), Chem.MolFromSmiles("C[PH4]"), params) is False
