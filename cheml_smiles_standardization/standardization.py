@@ -452,13 +452,11 @@ def _same_stereo_graph(target: Chem.Mol, candidate: Chem.Mol, params: Chem.Subst
     return left.HasSubstructMatch(right, match_params) and right.HasSubstructMatch(left, match_params)
 
 
-def _faithful_smiles(original: dict, cycle: list[dict], return_cxsmiles: bool) -> tuple[str, str]:
+def _faithful_smiles(target: Chem.Mol, cycle: list[dict], return_cxsmiles: bool) -> tuple[str, str, str, str]:
     """Select a periodic representation of the initially standardized structure."""
-    target = original["smiles_mol"]
     params = Chem.SubstructMatchParameters()
     params.useChirality = True
     params.useEnhancedStereo = return_cxsmiles
-    # InChI can collapse distinct stereo states. Require a whole-graph match too.
     pairs = sorted((entry["result"]["smiles"], entry["result"]["smiles_nostereo"]) for entry in cycle)
     for smiles, nostereo in pairs:
         candidate = Chem.MolFromSmiles(smiles)
@@ -467,18 +465,18 @@ def _faithful_smiles(original: dict, cycle: list[dict], return_cxsmiles: bool) -
             target.GetNumBonds(),
         ):
             continue
-        if original["inchi"] and Chem.MolToInchi(candidate) != original["inchi"]:
-            continue
         try:
-            if _same_stereo_graph(target, candidate, params):
-                return smiles, nostereo
-            # RDKit #9908 can assign aromatic flags differently to identical furan
-            # bonds. Verify the explicit bond orders while retaining all stereo.
-            kekule_target = Chem.Mol(target)
-            Chem.KekulizeIfPossible(kekule_target, clearAromaticFlags=True)
-            Chem.KekulizeIfPossible(candidate, clearAromaticFlags=True)
-            if _same_stereo_graph(kekule_target, candidate, params):
-                return smiles, nostereo
+            matched = _same_stereo_graph(target, candidate, params)
+            if not matched:
+                # RDKit #9908 can assign aromatic flags differently to identical furan
+                # bonds. Verify the explicit bond orders while retaining all stereo.
+                kekule_target = Chem.Mol(target)
+                kekule_candidate = Chem.Mol(candidate)
+                Chem.KekulizeIfPossible(kekule_target, clearAromaticFlags=True)
+                Chem.KekulizeIfPossible(kekule_candidate, clearAromaticFlags=True)
+                matched = _same_stereo_graph(kekule_target, kekule_candidate, params)
+            if matched:
+                return smiles, nostereo, Chem.MolToInchi(candidate), Chem.MolToInchiKey(candidate)
         except _StereoMatchBudgetExceeded:
             continue
     raise SmilesStandardizationError("No periodic SMILES preserves the standardized molecular identity")
@@ -556,8 +554,8 @@ def standardize_one(
         result = first["result"]
         if len(orbit) > 1 or key_type != "smiles" or key != result["smiles"]:
             with rdBase.BlockLogs():
-                result["smiles"], result["smiles_nostereo"] = _faithful_smiles(
-                    result, orbit[cycle_start:], return_cxsmiles
+                result["smiles"], result["smiles_nostereo"], result["inchi"], result["inchikey"] = _faithful_smiles(
+                    result["smiles_mol"], orbit[cycle_start:], return_cxsmiles
                 )
         if not return_mol:
             del result["smiles_mol"]

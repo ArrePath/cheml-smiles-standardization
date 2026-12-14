@@ -2,14 +2,17 @@
 
 from itertools import pairwise
 
+import pandas as pd
 import pytest
 from rdkit import Chem
+from rdkit.Chem import rdDepictor
 
 import cheml_smiles_standardization.standardization as std_module
 from cheml_smiles_standardization import (
     SmilesStandardizationBadAtomsError,
     SmilesStandardizationError,
     SmilesStandardizationInvalidInputError,
+    standardize_molfile_frame,
     standardize_one,
     standardize_orbit,
 )
@@ -253,3 +256,79 @@ def test_same_stereo_graph_bounds_repeated_ring_stereo_fallback() -> None:
     # Single-center flip with 2^20 stereo-coupled symmetries stops at the match budget.
     with pytest.raises(SmilesStandardizationError, match="match budget"):
         std_module._same_stereo_graph(mol_chain, mol_flipped, params)
+
+
+@pytest.mark.parametrize(
+    "equivalent_drawings",
+    [
+        # Single AND group: flipping the drawn enantiomer changes InChI /m0 <-> /m1.
+        ("C[C@H](F)Cl |&1:1|", "C[C@@H](F)Cl |&1:1|"),
+        # Single OR group: same /m0 <-> /m1 flip on CXSMILES canonicalization.
+        ("C[C@H](F)Cl |o1:1|", "C[C@@H](F)Cl |o1:1|"),
+        # Two-center AND group (non-meso racemate): both centers invert together.
+        ("C[C@H](F)[C@H](Cl)Br |&1:1,3|", "C[C@@H](F)[C@@H](Cl)Br |&1:1,3|"),
+        # ABS + AND diastereomer mixture: flipping the AND center changes InChI /t as well as /m.
+        ("F[C@H](Cl)[C@H](Br)I |&1:3|", "F[C@H](Cl)[C@@H](Br)I |&1:3|"),
+        # Two independent AND groups: all four drawings represent the same 4-isomer mixture.
+        (
+            "F[C@H](Cl)[C@H](Br)I |&1:1,&2:3|",
+            "F[C@H](Cl)[C@@H](Br)I |&1:1,&2:3|",
+            "F[C@@H](Cl)[C@H](Br)I |&1:1,&2:3|",
+            "F[C@@H](Cl)[C@@H](Br)I |&1:1,&2:3|",
+        ),
+    ],
+    ids=["single-and", "single-or", "two-center-and", "abs-plus-and", "two-and-groups"],
+)
+def test_standardize_one_is_invariant_across_enhanced_stereo_drawings(
+    equivalent_drawings: tuple[str, ...],
+) -> None:
+    results = [standardize_one(smi)["result"] for smi in equivalent_drawings]
+    canonical = results[0]
+    assert canonical["smiles"] is not None
+    expected_inchi = Chem.MolToInchi(Chem.MolFromSmiles(canonical["smiles"]))
+    expected_inchikey = Chem.MolToInchiKey(Chem.MolFromSmiles(canonical["smiles"]))
+    for res in results:
+        for field in ("smiles", "smiles_nostereo", "inchi", "inchikey"):
+            assert res[field] == canonical[field]
+        assert res["inchi"] == expected_inchi
+        assert res["inchikey"] == expected_inchikey
+    # Re-standardizing the canonical CXSMILES must reproduce every identifier identically.
+    repeated = standardize_one(canonical["smiles"])["result"]
+    for field in ("smiles", "smiles_nostereo", "inchi", "inchikey"):
+        assert repeated[field] == canonical[field]
+
+
+def test_standardize_v3000_molfile_with_noncanonical_enhanced_stereo_drawing() -> None:
+    # Build two V3000 2D molblocks for opposite enantiomer drawings of a 2-center AND racemate.
+    drawings = ("C[C@H](F)[C@H](Cl)Br |&1:1,3|", "C[C@@H](F)[C@@H](Cl)Br |&1:1,3|")
+    molblocks = []
+    mol_results = []
+    for smi in drawings:
+        mol = Chem.MolFromSmiles(smi)
+        rdDepictor.Compute2DCoords(mol)
+        block = Chem.MolToV3KMolBlock(mol)
+        assert "MDLV30/STERAC1" in block
+        molblocks.append(block)
+        parsed = Chem.MolFromMolBlock(block)
+        res = standardize_one(parsed, key_type="mol", return_mol=True)["result"]
+        assert res["smiles_mol"].GetNumConformers() == 1
+        assert res["smiles_mol"].GetConformer().GetPositions() == pytest.approx(parsed.GetConformer().GetPositions())
+        mol_results.append(res)
+
+    # Confirm the two input drawings actually had opposite Standard InChI /m layers.
+    assert Chem.MolToInchi(Chem.MolFromSmiles(drawings[0])) != Chem.MolToInchi(Chem.MolFromSmiles(drawings[1]))
+    for field in ("smiles", "smiles_nostereo", "inchi", "inchikey"):
+        assert mol_results[0][field] == mol_results[1][field]
+    assert mol_results[0]["inchi"] == Chem.MolToInchi(Chem.MolFromSmiles(mol_results[0]["smiles"]))
+
+    frame = standardize_molfile_frame(pd.DataFrame({"molfile": molblocks}))
+    assert frame["standard_smiles"].tolist() == [mol_results[0]["smiles"]] * 2
+    assert frame["standard_smiles_nostereo"].tolist() == [mol_results[0]["smiles_nostereo"]] * 2
+
+
+def test_standardize_one_distinguishes_enhanced_stereo_diastereomers() -> None:
+    # Dropping the InChI gate must still separate distinct relative diastereomers.
+    cis_like = standardize_one("C[C@H](F)[C@H](Cl)Br |&1:1,3|")["result"]
+    trans_like = standardize_one("C[C@H](F)[C@@H](Cl)Br |&1:1,3|")["result"]
+    assert cis_like["smiles"] != trans_like["smiles"]
+    assert cis_like["smiles_nostereo"] == trans_like["smiles_nostereo"]
