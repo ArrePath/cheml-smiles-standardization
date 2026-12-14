@@ -400,6 +400,25 @@ class _StereoMatchBudgetExceeded(SmilesStandardizationError):
     """Raised when fallback stereo-graph search exceeds its mapping budget."""
 
 
+def _has_mixed_relative_stereo(mol: Chem.Mol) -> bool:
+    return any(
+        g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE and g.GetAtoms() and g.GetBonds()
+        for g in mol.GetStereoGroups()
+    )
+
+
+def _strip_mixed_relative_stereo(mol: Chem.Mol) -> Chem.Mol:
+    stripped = Chem.RWMol(mol)
+    stripped.SetStereoGroups(
+        [
+            g
+            for g in stripped.GetStereoGroups()
+            if not (g.GetGroupType() != Chem.StereoGroupType.STEREO_ABSOLUTE and g.GetAtoms() and g.GetBonds())
+        ]
+    )
+    return stripped.GetMol()
+
+
 def _same_stereo_graph(target: Chem.Mol, candidate: Chem.Mol, params: Chem.SubstructMatchParameters) -> bool:
     """Check both directions to distinguish specified, unspecified and enhanced stereo."""
     left, right = Chem.Mol(target), Chem.Mol(candidate)
@@ -409,56 +428,73 @@ def _same_stereo_graph(target: Chem.Mol, candidate: Chem.Mol, params: Chem.Subst
         for bond in mol.GetBonds():
             if bond.GetStereo() == Chem.BondStereo.STEREOANY:
                 bond.SetStereo(Chem.BondStereo.STEREONONE)
+        # RDKit's Mol-to-Mol substructure match ignores implicit hydrogen counts.
+        for atom in mol.GetAtoms():
+            atom.SetIntProp("_standardizationHs", atom.GetTotalNumHs())
         _set_rank_prop(mol, Chem.CanonicalRankAtoms(mol))
 
     match_params = Chem.SubstructMatchParameters()
     match_params.useChirality = params.useChirality
     match_params.useEnhancedStereo = params.useEnhancedStereo
-    match_params.atomProperties = ["_standardizationRank"]
+    match_params.atomProperties = ["_standardizationRank", "_standardizationHs"]
     # A full-graph match has only one atom set; stop at the first valid bijection.
     match_params.uniquify = False
     match_params.maxMatches = 1
-    if left.HasSubstructMatch(right, match_params) and right.HasSubstructMatch(left, match_params):
-        return True
+    matched = left.HasSubstructMatch(right, match_params) and right.HasSubstructMatch(left, match_params)
 
-    if match_params.useEnhancedStereo and Counter(g.GetGroupType() for g in left.GetStereoGroups()) != Counter(
-        g.GetGroupType() for g in right.GetStereoGroups()
-    ):
+    if not matched:
+        if match_params.useEnhancedStereo and Counter(g.GetGroupType() for g in left.GetStereoGroups()) != Counter(
+            g.GetGroupType() for g in right.GetStereoGroups()
+        ):
+            return False
+
+        # RDKit's chirality-aware CanonicalRankAtoms can break ties in an atom-order-
+        # dependent way on dependent ring stereocenters (e.g. spiro-dioxanes). Fall back
+        # to constitutional symmetry classes with tie-breaking only on non-stereogenic blocks.
+        left_base = list(Chem.CanonicalRankAtoms(left, breakTies=False, includeChirality=False))
+        right_base = list(Chem.CanonicalRankAtoms(right, breakTies=False, includeChirality=False))
+        if sorted(left_base) != sorted(right_base):
+            return False
+        active_ranks = {left_base[idx] for idx in _stereo_active_atoms(left, match_params.useEnhancedStereo)} | {
+            right_base[idx] for idx in _stereo_active_atoms(right, match_params.useEnhancedStereo)
+        }
+        _set_rank_prop(left, _hybrid_stereo_ranks(left, left_base, active_ranks))
+        _set_rank_prop(right, _hybrid_stereo_ranks(right, right_base, active_ranks))
+
+        checks = 0
+
+        def check_budget(_mol: Chem.Mol, _match: Collection[int]) -> bool:
+            nonlocal checks
+            checks += 1
+            if checks > _MAX_STEREO_MATCH_CHECKS:
+                raise _StereoMatchBudgetExceeded("Stereochemical equivalence check exceeded match budget")
+            return True
+
+        match_params.setExtraFinalCheck(check_budget)
+        matched = left.HasSubstructMatch(right, match_params) and right.HasSubstructMatch(left, match_params)
+
+    if not matched:
         return False
 
-    # RDKit's chirality-aware CanonicalRankAtoms can break ties in an atom-order-
-    # dependent way on dependent ring stereocenters (e.g. spiro-dioxanes). Fall back
-    # to constitutional symmetry classes with tie-breaking only on non-stereogenic blocks.
-    left_base = list(Chem.CanonicalRankAtoms(left, breakTies=False, includeChirality=False))
-    right_base = list(Chem.CanonicalRankAtoms(right, breakTies=False, includeChirality=False))
-    if sorted(left_base) != sorted(right_base):
-        return False
-    active_ranks = {left_base[idx] for idx in _stereo_active_atoms(left, match_params.useEnhancedStereo)} | {
-        right_base[idx] for idx in _stereo_active_atoms(right, match_params.useEnhancedStereo)
-    }
-    _set_rank_prop(left, _hybrid_stereo_ranks(left, left_base, active_ranks))
-    _set_rank_prop(right, _hybrid_stereo_ranks(right, right_base, active_ranks))
+    if match_params.useEnhancedStereo and (_has_mixed_relative_stereo(left) or _has_mixed_relative_stereo(right)):
+        # RDKit's substructure matcher ignores atropisomeric bond parity, so it
+        # cannot verify that an axial bond inverted alongside tetrahedral atoms
+        # in the same relative group. Require those tetrahedral centers not to flip.
+        return _same_stereo_graph(_strip_mixed_relative_stereo(left), _strip_mixed_relative_stereo(right), params)
 
-    checks = 0
-
-    def check_budget(_mol: Chem.Mol, _match: Collection[int]) -> bool:
-        nonlocal checks
-        checks += 1
-        if checks > _MAX_STEREO_MATCH_CHECKS:
-            raise _StereoMatchBudgetExceeded("Stereochemical equivalence check exceeded match budget")
-        return True
-
-    match_params.setExtraFinalCheck(check_budget)
-    return left.HasSubstructMatch(right, match_params) and right.HasSubstructMatch(left, match_params)
+    return True
 
 
-def _faithful_smiles(original: dict, cycle: list[dict], return_cxsmiles: bool) -> tuple[str, str]:
+def _faithful_smiles(target: Chem.Mol, cycle: list[dict], return_cxsmiles: bool) -> tuple[str, str, str, str]:
     """Select a periodic representation of the initially standardized structure."""
-    target = original["smiles_mol"]
+    if target.GetNumConformers() and target.GetConformer().Is3D():
+        graph_only = Chem.Mol(target)
+        graph_only.RemoveAllConformers()
+        if Chem.MolToInchi(target) != Chem.MolToInchi(graph_only):
+            raise SmilesStandardizationError("No periodic SMILES preserves the standardized molecular identity")
     params = Chem.SubstructMatchParameters()
     params.useChirality = True
     params.useEnhancedStereo = return_cxsmiles
-    # InChI can collapse distinct stereo states. Require a whole-graph match too.
     pairs = sorted((entry["result"]["smiles"], entry["result"]["smiles_nostereo"]) for entry in cycle)
     for smiles, nostereo in pairs:
         candidate = Chem.MolFromSmiles(smiles)
@@ -467,18 +503,18 @@ def _faithful_smiles(original: dict, cycle: list[dict], return_cxsmiles: bool) -
             target.GetNumBonds(),
         ):
             continue
-        if original["inchi"] and Chem.MolToInchi(candidate) != original["inchi"]:
-            continue
         try:
-            if _same_stereo_graph(target, candidate, params):
-                return smiles, nostereo
-            # RDKit #9908 can assign aromatic flags differently to identical furan
-            # bonds. Verify the explicit bond orders while retaining all stereo.
-            kekule_target = Chem.Mol(target)
-            Chem.KekulizeIfPossible(kekule_target, clearAromaticFlags=True)
-            Chem.KekulizeIfPossible(candidate, clearAromaticFlags=True)
-            if _same_stereo_graph(kekule_target, candidate, params):
-                return smiles, nostereo
+            matched = _same_stereo_graph(target, candidate, params)
+            if not matched:
+                # RDKit #9908 can assign aromatic flags differently to identical furan
+                # bonds. Verify the explicit bond orders while retaining all stereo.
+                kekule_target = Chem.Mol(target)
+                kekule_candidate = Chem.Mol(candidate)
+                Chem.KekulizeIfPossible(kekule_target, clearAromaticFlags=True)
+                Chem.KekulizeIfPossible(kekule_candidate, clearAromaticFlags=True)
+                matched = _same_stereo_graph(kekule_target, kekule_candidate, params)
+            if matched:
+                return smiles, nostereo, Chem.MolToInchi(candidate), Chem.MolToInchiKey(candidate)
         except _StereoMatchBudgetExceeded:
             continue
     raise SmilesStandardizationError("No periodic SMILES preserves the standardized molecular identity")
@@ -556,8 +592,8 @@ def standardize_one(
         result = first["result"]
         if len(orbit) > 1 or key_type != "smiles" or key != result["smiles"]:
             with rdBase.BlockLogs():
-                result["smiles"], result["smiles_nostereo"] = _faithful_smiles(
-                    result, orbit[cycle_start:], return_cxsmiles
+                result["smiles"], result["smiles_nostereo"], result["inchi"], result["inchikey"] = _faithful_smiles(
+                    result["smiles_mol"], orbit[cycle_start:], return_cxsmiles
                 )
         if not return_mol:
             del result["smiles_mol"]

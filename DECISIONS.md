@@ -1,3 +1,7 @@
+## 2026-12-14 — Verify periodic stereo identity without a Standard InChI gate
+
+Verify periodic SMILES candidates using the enhanced-stereo-aware graph matcher alone, and derive returned `inchi` and `inchikey` from the selected canonical candidate. Standard InChI ignores enhanced stereo groups, so RDKit's CXSMILES canonicalization of `STEREO_AND`/`STEREO_OR` groups legitimately flips drawn enantiomers and changes not only `/m` but also `/t` when combined with an absolute center or another relative group—rejecting a full-InChI or `/m`-ignored gate. Pre-canonicalizing with `Chem.CanonicalizeStereoGroups` was also rejected because it chooses different canonical representatives than `Chem.MolToCXSmiles`.
+
 ## 2026-12-07 — Plain parent keys must identify the standardized stereoisomer
 
 A caller can use a plain `standardize_one` key as a molecular identifier.

@@ -16,7 +16,7 @@ For more information about standardization, see:
 
 """
 
-__version__ = "4.0.0"
+__version__ = "4.0.1"
 __all__ = [
     "CANONICALIZATION_VERSION",
     "AmbiguousCompoundError",
